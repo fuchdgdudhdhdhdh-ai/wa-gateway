@@ -390,10 +390,12 @@ def human_error(error: str) -> str:
             wait = f"{(seconds + 3599) // 3600} ч." if seconds >= 3600 else f"{max(1, (seconds + 59) // 60)} мин."
             return f"WhatsApp временно не принимает запросы на код. Повтори через {wait} или попробуй способ «Звонок»."
         return "WhatsApp временно не принимает запросы на код. Попробуй позже или выбери способ «Звонок»."
+    if "wa_android_apk_material_json" in value:
+        return "Не настроен WA_ANDROID_APK_MATERIAL_JSON в переменных окружения Render. Добавь JSON-материал официального WhatsApp APK и перезапусти сервис."
     if "attest" in value:
         return "WhatsApp отклонил attestation. Проверь WA_ANDROID_APK_MATERIAL_JSON и WA_ATTESTATION_TOKEN в настройках сервиса."
     if "unauthorized" in value or "401" in value:
         return "Внутренняя авторизация sidecar не настроена. Проверь INTERNAL_SECRET у Python и Go."
-    if "timeout" in value or "timed out" in value or "unavailable" in value or "connection" in value:
+    if any(marker in value for marker in ("timeout", "timed out", "тайм-аут", "unavailable", "недоступен", "connection", "соединени")):
         return "Сервис WhatsApp временно недоступен. Подожди немного и повтори отправку имени."
     return error
