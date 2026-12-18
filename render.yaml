@@ -15,8 +15,6 @@ services:
         fromDatabase:
           name: wa-gateway-db
           property: connectionString
-      - key: PYTHON_INTERNAL_URL
-        value: http://127.0.0.1:8000
       - key: WA_SIDECAR_URL
         value: http://127.0.0.1:8765
 
