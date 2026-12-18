@@ -1,0 +1,121 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types/events"
+)
+
+type Manager struct {
+	container *sqlstore.Container
+	mu sync.RWMutex
+	clients map[int64]*whatsmeow.Client
+	devices map[int64]*store.Device
+	callback string
+	secret string
+	http *http.Client
+	ctx context.Context
+}
+
+func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Manager, error) {
+	container, err := sqlstore.New(ctx, "pgx", databaseURL, nil)
+	if err != nil { return nil, fmt.Errorf("open whatsmeow store: %w", err) }
+	m := &Manager{container:container, clients:map[int64]*whatsmeow.Client{}, devices:map[int64]*store.Device{}, callback:callback, secret:secret, http:&http.Client{Timeout:10*time.Second}, ctx:ctx}
+	devices, err := container.GetAllDevices(ctx)
+	if err != nil { _ = container.Close(); return nil, fmt.Errorf("load saved devices: %w", err) }
+	for _, device := range devices {
+		client := m.newClient(device, 0)
+		var restored struct { TelegramID int64 `json:"telegram_id"` }
+		if err := m.callbackJSON(ctx, "/internal/status", map[string]any{"event":"restore","device_id":device.ID.String()}, &restored); err != nil || restored.TelegramID == 0 { continue }
+		m.mu.Lock(); m.clients[restored.TelegramID]=client; m.devices[restored.TelegramID]=device; m.mu.Unlock()
+		if err := client.Connect(); err != nil { _ = m.callbackJSON(ctx,"/internal/status",map[string]any{"telegram_id":restored.TelegramID,"status":"disconnected","error":err.Error()},nil) }
+	}
+	return m,nil
+}
+
+func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.Client {
+	client:=whatsmeow.NewClient(device,nil)
+	client.EnableAutoReconnect=true
+	client.AddEventHandler(func(evt any) {
+		switch e:=evt.(type) {
+		case *events.LinkCodeRequest:
+			_ = m.callbackJSON(m.ctx,"/internal/link-request",map[string]any{"telegram_id":telegramID,"platform":e.Platform},nil)
+		case *events.LinkCodeSuccess:
+			_ = m.callbackJSON(m.ctx,"/internal/link-success",map[string]any{"telegram_id":telegramID},nil)
+		case *events.Connected:
+			deviceID:=""; if device.ID!=nil { deviceID=device.ID.String() }
+			_ = m.callbackJSON(m.ctx,"/internal/status",map[string]any{"telegram_id":telegramID,"status":"connected","device_id":deviceID},nil)
+		case *events.LoggedOut:
+			_ = m.callbackJSON(m.ctx,"/internal/status",map[string]any{"telegram_id":telegramID,"status":"logged_out"},nil)
+		}
+	})
+	return client
+}
+
+func (m *Manager) callbackJSON(ctx context.Context,path string,payload any,out any) error {
+	body,err:=json.Marshal(payload); if err!=nil{return err}
+	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,m.callback+path,bytes.NewReader(body)); if err!=nil{return err}
+	req.Header.Set("Content-Type","application/json"); req.Header.Set("X-Internal-Secret",m.secret)
+	resp,err:=m.http.Do(req); if err!=nil{return err}; defer resp.Body.Close()
+	if resp.StatusCode<200 || resp.StatusCode>=300{return fmt.Errorf("python callback %s returned HTTP %d",path,resp.StatusCode)}
+	if out!=nil{return json.NewDecoder(resp.Body).Decode(out)}
+	return nil
+}
+
+func (m *Manager) clientFor(id int64) (*whatsmeow.Client,*store.Device,error) {
+	m.mu.RLock(); client,device:=m.clients[id],m.devices[id]; m.mu.RUnlock()
+	if client!=nil{return client,device,nil}
+	device=m.container.NewDevice(); client=m.newClient(device,id)
+	m.mu.Lock()
+	if existing:=m.clients[id]; existing!=nil { existingDevice:=m.devices[id]; m.mu.Unlock(); return existing,existingDevice,nil }
+	m.clients[id]=client; m.devices[id]=device; m.mu.Unlock()
+	return client,device,nil
+}
+
+func (m *Manager) RequestCode(ctx context.Context,id int64,rawPhone,method string) error {
+	client,_,err:=m.clientFor(id); if err!=nil{return err}
+	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return err}
+	return client.RequestCode(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,Method:method,VName:"User"})
+}
+func (m *Manager) Register(ctx context.Context,id int64,rawPhone,code,name string)(string,error){
+	client,device,err:=m.clientFor(id); if err!=nil{return "",err}
+	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return "",err}
+	if err=client.Register(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,VName:name},code);err!=nil{return "",err}
+	device.PushName=name
+	if err=device.Save(ctx);err!=nil{return "",err}
+	deviceID:=""; if device.ID!=nil{deviceID=device.ID.String()}
+	_ = m.callbackJSON(ctx,"/internal/status",map[string]any{"event":"registered","telegram_id":id,"status":"registered","device_id":deviceID,"phone":rawPhone,"push_name":name},nil)
+	return deviceID,nil
+}
+func (m *Manager) SetName(ctx context.Context,id int64,name string)error{
+	_,device,err:=m.clientFor(id);if err!=nil{return err};device.PushName=name
+	if err=device.Save(ctx);err!=nil{return err}
+	return m.callbackJSON(ctx,"/internal/status",map[string]any{"telegram_id":id,"status":"connected","push_name":name},nil)
+}
+func (m *Manager) ApproveLink(ctx context.Context,id int64,code string)error{
+	client,_,err:=m.clientFor(id);if err!=nil{return err};return client.ApproveLinkCode(ctx,code)
+}
+func (m *Manager) Logout(ctx context.Context,id int64)error{
+	client,device,err:=m.clientFor(id);if err!=nil{return err}
+	if client.IsLoggedIn(){if err=client.Logout(ctx);err!=nil{return err}}else{client.Disconnect();if device!=nil{_ = device.Delete(ctx)}}
+	m.mu.Lock();delete(m.clients,id);delete(m.devices,id);m.mu.Unlock();return nil
+}
+func (m *Manager) Status(id int64)map[string]any{
+	m.mu.RLock();client,device:=m.clients[id],m.devices[id];m.mu.RUnlock()
+	if client==nil{return map[string]any{"telegram_id":id,"status":"not_found"}}
+	status:="connecting";if client.IsLoggedIn(){status="connected"}
+	out:=map[string]any{"telegram_id":id,"status":status};if device!=nil&&device.ID!=nil{out["device_id"]=device.ID.String()};return out
+}
+func (m *Manager) Close()error{
+	m.mu.Lock();for _,client:=range m.clients{client.Disconnect()};m.clients=map[int64]*whatsmeow.Client{};m.devices=map[int64]*store.Device{};m.mu.Unlock()
+	if m.container!=nil{return m.container.Close()};return nil
+}
