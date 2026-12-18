@@ -43,7 +43,8 @@ jobs:
           go build ./...
           go vet ./...
           go test ./...
-          (cd third_party/whatsmeow && GOTOOLCHAIN=local go test -run '^(TestLinkCodeWrapUnwrapRoundTrip|TestLinkCodeIQConstruction|TestFinishLinkCodeRejectsInvalidRef|TestRepeatedSameLinkCodeNormalization|TestDecryptLinkEphemeralPublicKeyUsesSenderSaltAndIV|TestPendingLinksAreIsolatedPerClient|TestExpiredPendingLinkIsRemovedPerClient|TestClearPendingLinkOnlyClearsTargetClient|TestSplitPhoneCountryCallingCodes|TestSplitPhoneRejectsUnknownCallingCode|TestSplitPhoneRejectsLeadingZero|TestSplitPhoneRejectsInvalidLength|TestMapRegReasonTemporarilyUnavailable|TestBuildCodeRequestForm|TestBuildCodeRequestFormIncludesAttestation)$' ./...)
+          (cd third_party/whatsmeow && GOTOOLCHAIN=local go test -run '^(TestLinkCodeWrapUnwrapRoundTrip|TestLinkCodeIQConstruction|TestFinishLinkCodeRejectsInvalidRef|TestRepeatedSameLinkCodeNormalization|TestDecryptLinkEphemeralPublicKeyUsesSenderSaltAndIV|TestPendingLinksAreIsolatedPerClient|TestExpiredPendingLinkIsRemovedPerClient|TestClearPendingLinkOnlyClearsTargetClient|TestSplitPhoneCountryCallingCodes|TestSplitPhoneRejectsUnknownCallingCode|TestSplitPhoneRejectsLeadingZero|TestSplitPhoneRejectsInvalidLength|TestMapRegReasonTemporarilyUnavailable|TestBuildCodeRequestForm|TestBuildCodeRequestFormIncludesAttestation|TestRegistrationUserAgentHasNativeAndroidShape|TestNewRegistrationRequestTokenIsUUIDv4)$' ./...)
+
   python:
     runs-on: ubuntu-latest
     env:

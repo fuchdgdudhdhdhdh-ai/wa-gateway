@@ -2,7 +2,9 @@ package whatsmeow
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -101,15 +103,39 @@ func SplitPhone(raw string) (cc, phone string, err error) {
 	return "", "", fmt.Errorf("неизвестный код страны в номере")
 }
 
+func registrationUserAgent() string {
+	// WhatsApp derives the client platform from this exact User-Agent shape.
+	// Keep the two spaces separating app, OS and device components intact.
+	return "WhatsApp/2.26.29.73 Android/14 Device/Google-Pixel_7"
+}
+
+func newRegistrationRequestToken() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	// RFC 4122 UUIDv4 formatting, matching the native Android request header.
+	value[6] = (value[6] & 0x0f) | 0x40
+	value[8] = (value[8] & 0x3f) | 0x80
+	encoded := hex.EncodeToString(value[:])
+	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:], nil
+}
+
 func (cli *Client) regPost(ctx context.Context, path string, form url.Values) (*regResponse, error) {
+	requestToken, err := newRegistrationRequestToken()
+	if err != nil {
+		return nil, fmt.Errorf("create WhatsApp request token: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		registrationBaseURL+path, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", "WhatsApp/2.24.6.77 Android")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", registrationUserAgent())
+	req.Header.Set("Accept", "text/json")
+	req.Header.Set("WaMsysRequest", "1")
+	req.Header.Set("request_token", requestToken)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
