@@ -46,3 +46,9 @@ func TestSplitPhoneRejectsInvalidLength(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitPhoneRejectsLeadingZero(t *testing.T) {
+	if _, _, err := SplitPhone("0123456789"); err == nil {
+		t.Fatal("SplitPhone should reject numbers beginning with zero")
+	}
+}
