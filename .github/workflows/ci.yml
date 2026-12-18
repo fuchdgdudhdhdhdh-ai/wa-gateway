@@ -43,7 +43,7 @@ jobs:
           go build ./...
           go vet ./...
           go test ./...
-          (cd third_party/whatsmeow && GOTOOLCHAIN=local go test -run '^(TestLinkCodeWrapUnwrapRoundTrip|TestLinkCodeIQConstruction|TestFinishLinkCodeRejectsInvalidRef|TestRepeatedSameLinkCodeNormalization|TestDecryptLinkEphemeralPublicKeyUsesSenderSaltAndIV|TestPendingLinksAreIsolatedPerClient|TestExpiredPendingLinkIsRemovedPerClient|TestClearPendingLinkOnlyClearsTargetClient|TestSplitPhoneCountryCallingCodes|TestSplitPhoneRejectsUnknownCallingCode|TestSplitPhoneRejectsLeadingZero|TestSplitPhoneRejectsInvalidLength|TestMapRegReasonTemporarilyUnavailable) ./...)
+          (cd third_party/whatsmeow && GOTOOLCHAIN=local go test -run '^(TestLinkCodeWrapUnwrapRoundTrip|TestLinkCodeIQConstruction|TestFinishLinkCodeRejectsInvalidRef|TestRepeatedSameLinkCodeNormalization|TestDecryptLinkEphemeralPublicKeyUsesSenderSaltAndIV|TestPendingLinksAreIsolatedPerClient|TestExpiredPendingLinkIsRemovedPerClient|TestClearPendingLinkOnlyClearsTargetClient|TestSplitPhoneCountryCallingCodes|TestSplitPhoneRejectsUnknownCallingCode|TestSplitPhoneRejectsLeadingZero|TestSplitPhoneRejectsInvalidLength|TestMapRegReasonTemporarilyUnavailable)$' ./...)
   python:
     runs-on: ubuntu-latest
     env:
@@ -107,96 +107,14 @@ jobs:
             docker rm -f wa-gateway-smoke >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          docker run -d --name wa-gateway-smoke --network host \
-            -e BOT_TOKEN="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi" \
-            -e DATABASE_URL="$DATABASE_URL" \
-            -e INTERNAL_SECRET="ci-internal-secret" \
-            -e WEBHOOK_SECRET="ci-webhook-secret" \
-            -e PORT="10000" \
-            -e WA_SIDECAR_URL="http://127.0.0.1:8765" \
-            -e WA_SIDECAR_PORT="8765" \
-            wa-gateway:ci
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:10000/healthz >/dev/null; then
-              echo "FastAPI, Go sidecar and PostgreSQL are healthy"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Container did not become healthy within 30 seconds" >&2
-          exit 1
- ./...)
-  python:
-    runs-on: ubuntu-latest
-    env:
-      WA_GATEWAY_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/wa_gateway
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: wa_gateway
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U test -d wa_gateway"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install dependencies and run tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          python -m pytest -q
-
-  docker:
-    runs-on: ubuntu-latest
-    needs: [go, python]
-    env:
-      DATABASE_URL: postgresql://test:test@127.0.0.1:5432/wa_gateway
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: wa_gateway
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U test -d wa_gateway"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build Docker image
-        run: docker build -t wa-gateway:ci .
-      - name: Smoke-test FastAPI, Go sidecar and PostgreSQL
-        shell: bash
-        run: |
-          set -euo pipefail
-          cleanup() {
-            docker logs wa-gateway-smoke || true
-            docker rm -f wa-gateway-smoke >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          docker run -d --name wa-gateway-smoke --network host \
-            -e BOT_TOKEN="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi" \
-            -e DATABASE_URL="$DATABASE_URL" \
-            -e INTERNAL_SECRET="ci-internal-secret" \
-            -e WEBHOOK_SECRET="ci-webhook-secret" \
-            -e PORT="10000" \
-            -e WA_SIDECAR_URL="http://127.0.0.1:8765" \
-            -e WA_SIDECAR_PORT="8765" \
+          docker run -d --name wa-gateway-smoke --network host \\
+            -e BOT_TOKEN="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi" \\
+            -e DATABASE_URL="$DATABASE_URL" \\
+            -e INTERNAL_SECRET="ci-internal-secret" \\
+            -e WEBHOOK_SECRET="ci-webhook-secret" \\
+            -e PORT="10000" \\
+            -e WA_SIDECAR_URL="http://127.0.0.1:8765" \\
+            -e WA_SIDECAR_PORT="8765" \\
             wa-gateway:ci
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:10000/healthz >/dev/null; then
