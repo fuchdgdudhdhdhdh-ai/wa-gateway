@@ -223,7 +223,9 @@ async def internal_link_request(request: Request, x_internal_secret: str | None 
     require_ready()
     payload = await read_json(request)
     telegram_id = parse_int(payload.get("telegram_id"), "telegram_id")
-    if telegram_id <= 0 or not await repository.get_user(telegram_id):
+    if telegram_id <= 0:
+        raise HTTPException(status_code=400, detail="invalid telegram_id")
+    if not await repository.get_user(telegram_id):
         raise HTTPException(status_code=404, detail="user session not found")
     platform = payload.get("platform") or "браузер"
     await safe_send(
@@ -240,6 +242,8 @@ async def internal_link_success(request: Request, x_internal_secret: str | None 
     require_ready()
     payload = await read_json(request)
     telegram_id = parse_int(payload.get("telegram_id"), "telegram_id")
+    if telegram_id <= 0:
+        raise HTTPException(status_code=400, detail="invalid telegram_id")
     link_waiting.discard(telegram_id)
     await safe_send(telegram_id, "Готово. Браузер привязан.")
     return {"ok": True}
@@ -263,7 +267,9 @@ async def internal_status(request: Request, x_internal_secret: str | None = Head
     if event == "registered":
         phone = payload.get("phone")
         push_name = payload.get("push_name") or "User"
-        if telegram_id <= 0 or not isinstance(phone, str) or not phone.isdigit() or not (8 <= len(phone) <= 15):
+        if not isinstance(push_name, str) or not (2 <= len(push_name.strip()) <= 25):
+            raise HTTPException(status_code=400, detail="invalid push_name")
+        if telegram_id <= 0 or not isinstance(phone, str) or not phone.isascii() or not phone.isdigit() or not (8 <= len(phone) <= 15):
             raise HTTPException(status_code=400, detail="invalid registration callback")
         if not isinstance(device_id, str) or not device_id.strip():
             raise HTTPException(status_code=400, detail="invalid device_id")
