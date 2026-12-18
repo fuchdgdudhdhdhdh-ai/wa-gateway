@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,6 +22,7 @@ var (
 	ErrInvalidCode   = errors.New("неверный код")
 	ErrCodeExpired   = errors.New("код истёк")
 	ErrAttestation   = errors.New("требуется attestation-токен")
+	ErrTemporarilyUnavailable = errors.New("temporarily_unavailable")
 )
 
 // AttestationToken можно заполнить снаружи, если сервер его требует.
@@ -123,7 +125,12 @@ func (cli *Client) regPost(ctx context.Context, path string, form url.Values) (*
 	case "ok":
 		return &out, nil
 	case "fail":
-		return &out, mapRegReason(out.Reason)
+		log.Printf("WhatsApp registration %s failed: reason=%q retry_after=%d", path, out.Reason, out.RetrySec)
+		err := mapRegReason(out.Reason)
+		if out.RetrySec > 0 {
+			err = fmt.Errorf("%w (retry_after=%d)", err, out.RetrySec)
+		}
+		return &out, err
 	default:
 		return &out, fmt.Errorf("неожиданный статус %q: %s", out.Status, out.Reason)
 	}
@@ -137,6 +144,8 @@ func mapRegReason(reason string) error {
 		return ErrCodeExpired
 	case "blocked", "temporarily_blocked":
 		return ErrPhoneOccupied
+	case "temporarily_unavailable":
+		return ErrTemporarilyUnavailable
 	default:
 		if strings.Contains(reason, "attest") {
 			return ErrAttestation
