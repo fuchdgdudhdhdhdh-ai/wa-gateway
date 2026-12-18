@@ -2,18 +2,25 @@ package whatsmeow
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
 	"net/http"
 	"net/url"
+	"os"
+	"sort"
 	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 )
 
@@ -122,12 +129,16 @@ func newRegistrationRequestToken() (string, error) {
 }
 
 func (cli *Client) regPost(ctx context.Context, path string, form url.Values) (*regResponse, error) {
+	return cli.regPostBody(ctx, path, form.Encode())
+}
+
+func (cli *Client) regPostBody(ctx context.Context, path, body string) (*regResponse, error) {
 	requestToken, err := newRegistrationRequestToken()
 	if err != nil {
 		return nil, fmt.Errorf("create WhatsApp request token: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		registrationBaseURL+path, strings.NewReader(form.Encode()))
+		registrationBaseURL+path, strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -184,49 +195,188 @@ func mapRegReason(reason string) error {
 	}
 }
 
-func buildCodeRequestForm(opts RegisterOptions, identity []byte, attestation string) url.Values {
+// ensureRegistrationID keeps the Signal registration ID in the range used by WhatsApp clients.
+func ensureRegistrationID(device *store.Device) error {
+	if device == nil {
+		return fmt.Errorf("WhatsApp device is unavailable")
+	}
+	if device.RegistrationID > 0 && device.RegistrationID <= 0x3FFF {
+		return nil
+	}
+	value, err := rand.Int(rand.Reader, big.NewInt(0x3FFF))
+	if err != nil {
+		return fmt.Errorf("generate Signal registration ID: %w", err)
+	}
+	device.RegistrationID = uint32(value.Int64()) + 1
+	return nil
+}
+
+// registrationFingerprint derives stable, purpose-separated install identifiers from the
+// per-device AdvSecretKey. This keeps them stable across code retries and process restarts
+// without reusing the Signal identity public key as the recovery token.
+func registrationFingerprint(device *store.Device, purpose string, size int) ([]byte, error) {
+	if device == nil || len(device.AdvSecretKey) < 16 {
+		return nil, fmt.Errorf("WhatsApp device fingerprint key is unavailable")
+	}
+	if size < 1 || size > sha256.Size {
+		return nil, fmt.Errorf("invalid registration fingerprint size %d", size)
+	}
+	mac := hmac.New(sha256.New, device.AdvSecretKey)
+	_, _ = mac.Write([]byte("wa-gateway/registration/" + purpose))
+	return mac.Sum(nil)[:size], nil
+}
+
+func registrationUUID(device *store.Device, purpose string) (string, []byte, error) {
+	value, err := registrationFingerprint(device, purpose, 16)
+	if err != nil {
+		return "", nil, err
+	}
+	value[6] = (value[6] & 0x0f) | 0x40
+	value[8] = (value[8] & 0x3f) | 0x80
+	encoded := hex.EncodeToString(value)
+	id := encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:]
+	return id, value, nil
+}
+
+func fixedBigEndian(value uint32, size int) []byte {
+	out := make([]byte, size)
+	for i := size - 1; i >= 0; i-- {
+		out[i] = byte(value)
+		value >>= 8
+	}
+	return out
+}
+
+// percentEncodeBytes is the native request builder's raw-byte A05 encoding.
+// The returned value is already escaped and must not be URL-escaped again.
+func percentEncodeBytes(value []byte) string {
+	const hexDigits = "0123456789ABCDEF"
+	var out strings.Builder
+	out.Grow(len(value) * 3)
+	for _, b := range value {
+		c := byte(b)
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' {
+			out.WriteByte(c)
+			continue
+		}
+		out.WriteByte('%')
+		out.WriteByte(hexDigits[c>>4])
+		out.WriteByte(hexDigits[c&0x0f])
+	}
+	return out.String()
+}
+
+// encodeRegistrationForm combines ordinary form fields with A05 byte fields, whose
+// percent-encoding must be preserved rather than escaped a second time by url.Values.
+func encodeRegistrationForm(values url.Values, raw map[string]string) string {
+	keys := make([]string, 0, len(values)+len(raw))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	for key := range raw {
+		if _, exists := values[key]; !exists {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+
+	var parts []string
+	for _, key := range keys {
+		if value, ok := raw[key]; ok {
+			parts = append(parts, url.QueryEscape(key)+"="+value)
+			continue
+		}
+		for _, value := range values[key] {
+			parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(value))
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+// buildCodeRequestForm creates the native mobile registration form body.
+// The E2E key fields use URL-safe Base64 without padding; id and backup_token
+// are raw bytes encoded with the native percent-encoding scheme.
+func buildCodeRequestForm(opts RegisterOptions, device *store.Device, attestation string) (string, error) {
+	if device == nil || device.NoiseKey == nil || device.NoiseKey.Pub == nil ||
+		device.IdentityKey == nil || device.IdentityKey.Pub == nil ||
+		device.SignedPreKey == nil || device.SignedPreKey.Pub == nil ||
+		device.SignedPreKey.Signature == nil {
+		return "", fmt.Errorf("WhatsApp registration key bundle is incomplete")
+	}
+	if device.SignedPreKey.KeyID > 0xFFFFFF {
+		return "", fmt.Errorf("signed pre-key ID %d exceeds 24-bit wire format", device.SignedPreKey.KeyID)
+	}
+	if err := ensureRegistrationID(device); err != nil {
+		return "", err
+	}
+
+	fdid, _, err := registrationUUID(device, "fdid")
+	if err != nil {
+		return "", err
+	}
+	_, expid, err := registrationUUID(device, "expid")
+	if err != nil {
+		return "", err
+	}
+	recoveryID, err := registrationFingerprint(device, "recovery-id", 16)
+	if err != nil {
+		return "", err
+	}
+	backupToken, err := registrationFingerprint(device, "backup-token", 20)
+	if err != nil {
+		return "", err
+	}
+
+	encode := base64.RawURLEncoding.EncodeToString
 	form := url.Values{}
 	form.Set("cc", opts.CC)
-	// WhatsApp names the national-number field "in", not "phone".
 	form.Set("in", opts.Phone)
-	form.Set("id", base64.StdEncoding.EncodeToString(identity))
 	form.Set("lg", "en")
-	form.Set("lc", "ZZ")
+	form.Set("lc", "US")
+	form.Set("fdid", fdid)
+	form.Set("expid", encode(expid))
 	form.Set("method", opts.Method)
-	form.Set("sim_mcc", orDefault(opts.MCC, "000"))
-	form.Set("sim_mnc", orDefault(opts.MNC, "000"))
+
+	mcc := orDefault(opts.MCC, "000")
+	mnc := orDefault(opts.MNC, "000")
+	form.Set("mcc", mcc)
+	form.Set("mnc", mnc)
+	form.Set("sim_mcc", mcc)
+	form.Set("sim_mnc", mnc)
+	form.Set("network_radio_type", "1")
+	form.Set("simnum", "1")
+	form.Set("hasinrc", "0")
+	form.Set("pid", fmt.Sprintf("%d", os.Getpid()))
+	form.Set("rc", "0")
+
+	// Classic seven-field Signal/Noise registration key bundle.
+	form.Set("authkey", encode(device.NoiseKey.Pub[:]))
+	form.Set("e_regid", encode(fixedBigEndian(device.RegistrationID, 4)))
+	form.Set("e_keytype", encode([]byte{0x05}))
+	form.Set("e_ident", encode(device.IdentityKey.Pub[:]))
+	form.Set("e_skey_id", encode(fixedBigEndian(device.SignedPreKey.KeyID, 3)))
+	form.Set("e_skey_val", encode(device.SignedPreKey.Pub[:]))
+	form.Set("e_skey_sig", encode(device.SignedPreKey.Signature[:]))
+
 	if attestation != "" {
 		form.Set("attestation", attestation)
 	}
-	return form
+
+	raw := map[string]string{
+		"id":           percentEncodeBytes(recoveryID),
+		"backup_token": percentEncodeBytes(backupToken),
+	}
+	return encodeRegistrationForm(form, raw), nil
 }
 
 func (cli *Client) RequestCode(ctx context.Context, opts RegisterOptions) error {
-	form := buildCodeRequestForm(opts, cli.Store.IdentityKey.Pub[:], AttestationToken)
-	_, err := cli.regPost(ctx, "/code", form)
-	return err
-}
-
-func (cli *Client) Register(ctx context.Context, opts RegisterOptions, code string) error {
-	form := url.Values{}
-	form.Set("cc", opts.CC)
-	form.Set("phone", opts.Phone)
-	form.Set("code", code)
-	form.Set("client_type", "android")
-	form.Set("vname", orDefault(opts.VName, "User"))
-	form.Set("id", base64.StdEncoding.EncodeToString(cli.Store.IdentityKey.Pub[:]))
-	form.Set("skey", base64.StdEncoding.EncodeToString(cli.Store.SignedPreKey.Pub[:]))
-	form.Set("sig", base64.StdEncoding.EncodeToString(cli.Store.SignedPreKey.Signature[:]))
-
-	if _, err := cli.regPost(ctx, "/register", form); err != nil {
+	body, err := buildCodeRequestForm(opts, cli.Store, AttestationToken)
+	if err != nil {
 		return err
 	}
-
-	jid := types.NewJID(opts.Phone, types.DefaultUserServer)
-	cli.Store.ID = &jid
-	cli.Store.Platform = "android"
-	cli.Store.PushName = opts.VName
-	return cli.Connect()
+	_, err = cli.regPostBody(ctx, "/code", body)
+	return err
 }
 
 func orDefault(v, def string) string {
