@@ -11,7 +11,7 @@ Telegram-controlled WhatsApp client gateway using Python 3.12, aiogram 3, FastAP
 
 ## Configuration
 
-For local deployment, copy .env.example and set BOT_TOKEN, DATABASE_URL, INTERNAL_SECRET and WEBHOOK_SECRET. On Render, the Blueprint provisions DATABASE_URL and generates both secrets; the app uses Render's RENDER_EXTERNAL_URL for the Telegram webhook automatically. Set WEBHOOK_URL only if you need to override that public URL.
+For local deployment, copy .env.example and set BOT_TOKEN, DATABASE_URL, INTERNAL_SECRET and WEBHOOK_SECRET. `WA_ATTESTATION_TOKEN` is optional and is passed to the WhatsApp registration endpoint when configured. On Render, the Blueprint provisions DATABASE_URL and generates both secrets; the app uses Render's RENDER_EXTERNAL_URL for the Telegram webhook automatically. Set WEBHOOK_URL only if you need to override that public URL.
 
 ## Local development
 
