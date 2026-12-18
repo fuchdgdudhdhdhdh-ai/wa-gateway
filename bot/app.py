@@ -17,7 +17,6 @@ repository = None
 telegram_bot = None
 dispatcher = Dispatcher(storage=MemoryStorage())
 sidecar_process = None
-sidecar_task = None
 
 
 def internal_auth(value: str | None):
@@ -39,7 +38,7 @@ async def start_sidecar():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global repository, telegram_bot, sidecar_task
+    global repository, telegram_bot
     if not config.bot_token:
         raise RuntimeError("BOT_TOKEN is required")
     if not config.internal_secret:
@@ -54,16 +53,12 @@ async def lifespan(app: FastAPI):
             webhook_url.rstrip("/") + "/telegram/webhook",
             secret_token=config.webhook_secret or None,
         )
-    sidecar_task = asyncio.create_task(start_sidecar())
     try:
+        # Start the sidecar as part of application startup. Its Go entrypoint
+        # waits briefly before issuing callbacks, allowing Uvicorn to bind first.
+        await start_sidecar()
         yield
     finally:
-        if sidecar_task:
-            sidecar_task.cancel()
-            try:
-                await sidecar_task
-            except asyncio.CancelledError:
-                pass
         if sidecar_process and sidecar_process.poll() is None:
             sidecar_process.terminate()
             try:
