@@ -67,3 +67,42 @@ func TestRepeatedSameLinkCodeNormalization(t *testing.T) {
 	second := stripDashes(first)
 	if first != second || first != "ABCD1234" { t.Fatalf("normalization is not idempotent: %q, %q", first, second) }
 }
+
+func TestDecryptLinkEphemeralPublicKeyUsesSenderSaltAndIV(t *testing.T) {
+	code := "ABCD1234"
+	senderSalt := bytes.Repeat([]byte{0x11}, 32)
+	senderIV := bytes.Repeat([]byte{0x22}, 16)
+	primarySalt := bytes.Repeat([]byte{0x33}, 32)
+	primaryIV := bytes.Repeat([]byte{0x44}, 16)
+
+	kp := keys.NewKeyPair()
+	key := pbkdf2.Key([]byte(code), senderSalt, 2<<16, 32, sha256.New)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := make([]byte, 80)
+	copy(wrapped[:32], senderSalt)
+	copy(wrapped[32:48], senderIV)
+	cipher.NewCTR(block, senderIV).XORKeyStream(wrapped[48:], kp.Pub[:])
+
+	decoded, err := decryptLinkEphemeralPublicKey(code, wrapped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(decoded, kp.Pub[:]) {
+		t.Fatal("companion public key did not decrypt with sender salt and IV")
+	}
+
+	wrongKey := pbkdf2.Key([]byte(code), primarySalt, 2<<16, 32, sha256.New)
+	wrongBlock, err := aes.NewCipher(wrongKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongDecoded := make([]byte, 32)
+	cipher.NewCTR(wrongBlock, primaryIV).XORKeyStream(wrongDecoded, wrapped[48:])
+	if bytes.Equal(wrongDecoded, kp.Pub[:]) {
+		t.Fatal("test vectors do not distinguish primary salt/IV from companion salt/IV")
+	}
+}
+
