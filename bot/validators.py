@@ -1,16 +1,20 @@
 import re
 
+
 def validate_phone(value: str) -> str | None:
-    if not value.isdigit() or not 8 <= len(value) <= 15 or value.startswith("0"):
+    if not re.fullmatch(r"[0-9]{8,15}", value) or value.startswith("0"):
         return None
     return value
 
+
 def validate_code(value: str) -> bool:
-    return bool(re.fullmatch(r"\d{6}", value))
+    return bool(re.fullmatch(r"[0-9]{6}", value))
+
 
 def validate_link_code(value: str) -> str | None:
     code = value.strip().replace("-", "").replace(" ", "").upper()
-    return code if len(code) == 8 and code.isalnum() else None
+    return code if re.fullmatch(r"[A-Z0-9]{8}", code) else None
+
 
 def validate_name(value: str) -> str | None:
     value = value.strip()
