@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+from collections import OrderedDict
 import logging
 import os
 import subprocess
@@ -23,6 +24,10 @@ telegram_bot = None
 dispatcher = Dispatcher(storage=MemoryStorage())
 sidecar_process = None
 update_tasks: set[asyncio.Task] = set()
+# Telegram retries the same update when a webhook response is lost. Keep a
+# bounded in-memory dedupe window so callbacks/messages are not applied twice.
+_seen_update_ids: OrderedDict[int, None] = OrderedDict()
+_MAX_SEEN_UPDATES = 10000
 # telegram_id -> [lock, users of the lock]; keeps updates of one user in order.
 _user_locks: dict[int, list] = {}
 
@@ -50,6 +55,8 @@ async def read_json(request: Request) -> dict:
 
 
 def parse_int(value, field: str) -> int:
+    if isinstance(value, bool):
+        raise HTTPException(status_code=400, detail=f"invalid {field}")
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -177,13 +184,23 @@ async def healthz():
 
 @app.post("/telegram/webhook")
 async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: str | None = Header(default=None)):
-    if config.webhook_secret and not hmac.compare_digest(
+    if not config.webhook_secret:
+        raise HTTPException(status_code=503, detail="webhook secret is not configured")
+    if not hmac.compare_digest(
         (x_telegram_bot_api_secret_token or "").encode(), config.webhook_secret.encode()
     ):
         raise HTTPException(status_code=401, detail="invalid webhook secret")
     if telegram_bot is None:
         raise HTTPException(status_code=503, detail="bot is starting")
     data = await read_json(request)
+    update_id = data.get("update_id")
+    if isinstance(update_id, int) and not isinstance(update_id, bool):
+        if update_id in _seen_update_ids:
+            return {"ok": True, "duplicate": True}
+        _seen_update_ids[update_id] = None
+        _seen_update_ids.move_to_end(update_id)
+        while len(_seen_update_ids) > _MAX_SEEN_UPDATES:
+            _seen_update_ids.popitem(last=False)
     # Answer Telegram immediately: handlers may wait up to 90s for the sidecar,
     # and a slow webhook response makes Telegram re-deliver the same update.
     task = asyncio.create_task(process_update(data))
@@ -225,20 +242,24 @@ async def internal_status(request: Request, x_internal_secret: str | None = Head
     internal_auth(x_internal_secret)
     require_ready()
     payload = await read_json(request)
-    if payload.get("event") == "restore":
+    event = payload.get("event")
+    if event == "restore":
         device_id = payload.get("device_id")
-        if not device_id:
+        if not isinstance(device_id, str) or not device_id.strip():
             raise HTTPException(status_code=400, detail="device_id is required")
         telegram_id = await repository.find_telegram_by_device(device_id)
         return {"telegram_id": telegram_id or 0}
+
     telegram_id = parse_int(payload.get("telegram_id") or 0, "telegram_id")
     device_id = payload.get("device_id")
-    if payload.get("event") == "registered":
-        if telegram_id <= 0:
-            return {"ok": True, "ignored": True}
-        await repository.upsert_user(
-            telegram_id, payload.get("phone", ""), device_id, payload.get("push_name", "User")
-        )
+    if event == "registered":
+        phone = payload.get("phone")
+        push_name = payload.get("push_name") or "User"
+        if telegram_id <= 0 or not isinstance(phone, str) or not phone.isdigit() or not (8 <= len(phone) <= 15):
+            raise HTTPException(status_code=400, detail="invalid registration callback")
+        if not isinstance(device_id, str) or not device_id.strip():
+            raise HTTPException(status_code=400, detail="invalid device_id")
+        await repository.upsert_user(telegram_id, phone, device_id, push_name)
     elif telegram_id and payload.get("status") == "logged_out":
         await repository.delete_user(telegram_id)
         link_waiting.discard(telegram_id)
@@ -246,6 +267,8 @@ async def internal_status(request: Request, x_internal_secret: str | None = Head
             telegram_id,
             "WhatsApp-сессия была отключена. Чтобы подключить номер заново, отправь /start.",
         )
-    elif telegram_id and device_id:
+    elif telegram_id and isinstance(device_id, str) and device_id:
         await repository.set_device_id(telegram_id, device_id)
+    elif event not in (None, "restore"):
+        raise HTTPException(status_code=400, detail="unsupported status event")
     return {"ok": True}
