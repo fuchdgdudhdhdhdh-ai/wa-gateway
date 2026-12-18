@@ -544,7 +544,31 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 	case "privacy_token":
 		cli.handlePrivacyTokenNotification(ctx, node)
 	case "link_code_companion_reg":
-		go cli.tryHandleCodePairNotification(ctx, node)
+		linkNode, ok := node.GetOptionalChildByTag("link_code_companion_reg")
+		if !ok {
+			go cli.tryHandleCodePairNotification(ctx, node)
+			break
+		}
+		stage := linkNode.AttrGetter().OptionalString("stage")
+		pendingLinkLock.Lock()
+		hasPendingLink := pendingLinkCur != nil
+		pendingLinkLock.Unlock()
+		switch {
+		case stage == "companion_hello" && !hasPendingLink && cli.IsLoggedIn():
+			go func() {
+				if err := cli.HandleLinkCodeRequest(ctx, &linkNode); err != nil {
+					cli.Log.Errorf("Failed to handle browser link request: %v", err)
+				}
+			}()
+		case stage == "companion_finish" && hasPendingLink:
+			go func() {
+				if err := cli.finishLinkCode(ctx, &linkNode); err != nil {
+					cli.Log.Errorf("Failed to finish browser link: %v", err)
+				}
+			}()
+		default:
+			go cli.tryHandleCodePairNotification(ctx, node)
+		}
 	case "newsletter":
 		cli.handleNewsletterNotification(ctx, node)
 	case "mex":
