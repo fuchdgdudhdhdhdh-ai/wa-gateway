@@ -2,6 +2,12 @@ name: Vendor Go dependencies
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "wa/go.mod"
+      - "wa/third_party/whatsmeow/**"
+      - ".github/workflows/vendor-go-deps.yml"
 
 permissions:
   contents: write
@@ -30,6 +36,9 @@ jobs:
           go build ./...
           go vet ./...
           go mod vendor
+
+      - name: Verify production Docker image
+        run: docker build -t wa-gateway:vendor-check .
 
       - name: Commit and push
         shell: bash
