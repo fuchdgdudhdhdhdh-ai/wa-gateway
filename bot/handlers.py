@@ -4,7 +4,7 @@ import re
 import time
 
 from aiogram import F, Router
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -196,7 +196,7 @@ async def choose_method(query: CallbackQuery, state: FSMContext):
     await state.set_state(Registration.requesting)
     try:
         await query.answer("Запрашиваю код…")
-    except TelegramBadRequest:
+    except TelegramAPIError:
         # A callback may have expired while Telegram was retrying delivery.
         pass
 
