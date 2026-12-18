@@ -1,6 +1,7 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -25,6 +26,7 @@ import (
 const linkCodeTTL = 160 * time.Second
 
 type pendingLink struct {
+	mu        sync.Mutex
 	jid       types.JID
 	ref       []byte
 	companion []byte
@@ -38,17 +40,19 @@ type pendingLink struct {
 
 var (
 	pendingLinkLock sync.Mutex
-	pendingLinkCur  *pendingLink
+	pendingLinks    = make(map[*Client]*pendingLink)
 )
 
 func stripDashes(code string) string {
 	return strings.ReplaceAll(strings.TrimSpace(code), "-", "")
 }
 
-func randomBytes(n int) []byte {
+func randomBytes(n int) ([]byte, error) {
 	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return b
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // HandleLinkCodeRequest вызывать из обработчика уведомлений при stage=companion_hello.
@@ -64,12 +68,18 @@ func (cli *Client) HandleLinkCodeRequest(ctx context.Context, node *waBinary.Nod
 	if !ok {
 		return errors.New("нет companion-ключа в запросе")
 	}
-	companion, _ := companionNode.Content.([]byte)
+	companion, ok := companionNode.Content.([]byte)
+	if !ok || len(companion) < 80 {
+		return errors.New("некорректный wrapped companion-ключ")
+	}
 	refNode, ok := node.GetOptionalChildByTag("link_code_pairing_ref")
 	if !ok {
 		return errors.New("нет link_code_pairing_ref")
 	}
-	ref, _ := refNode.Content.([]byte)
+	ref, ok := refNode.Content.([]byte)
+	if !ok || len(ref) == 0 {
+		return errors.New("некорректный link_code_pairing_ref")
+	}
 
 	pl := &pendingLink{
 		jid:       ag.JID("jid"),
@@ -78,24 +88,29 @@ func (cli *Client) HandleLinkCodeRequest(ctx context.Context, node *waBinary.Nod
 		expires:   time.Now().Add(linkCodeTTL),
 	}
 	pendingLinkLock.Lock()
-	pendingLinkCur = pl
+	if existing := pendingLinks[cli]; existing != nil && time.Now().Before(existing.expires) {
+		pendingLinkLock.Unlock()
+		return errors.New("для этого WhatsApp-устройства уже ожидает подтверждения другой браузер")
+	}
+	pendingLinks[cli] = pl
 	pendingLinkLock.Unlock()
 
 	cli.dispatchEvent(&events.LinkCodeRequest{Platform: ag.OptionalString("companion_platform_display")})
 	return nil
 }
 
-func currentPendingLink() (*pendingLink, error) {
+func currentPendingLink(cli *Client) (*pendingLink, error) {
 	pendingLinkLock.Lock()
 	defer pendingLinkLock.Unlock()
-	if pendingLinkCur == nil {
+	pl := pendingLinks[cli]
+	if pl == nil {
 		return nil, errors.New("нет ожидающего запроса на привязку")
 	}
-	if time.Now().After(pendingLinkCur.expires) {
-		pendingLinkCur = nil
+	if time.Now().After(pl.expires) {
+		delete(pendingLinks, cli)
 		return nil, errors.New("срок действия запроса истёк")
 	}
-	return pendingLinkCur, nil
+	return pl, nil
 }
 
 
@@ -119,17 +134,33 @@ func currentPendingLink() (*pendingLink, error) {
  }
 
 func (cli *Client) ApproveLinkCode(ctx context.Context, code string) error {
-	pl, err := currentPendingLink()
+	pl, err := currentPendingLink(cli)
 	if err != nil {
 		return err
 	}
-	code = stripDashes(code)
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	code = strings.ToUpper(stripDashes(code))
 	if len(code) != 8 {
 		return fmt.Errorf("код должен содержать 8 символов, получено %d", len(code))
 	}
+	for _, char := range code {
+		if !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') {
+			return errors.New("код привязки должен содержать только латинские буквы и цифры")
+		}
+	}
+	if pl.kp != nil {
+		return errors.New("код привязки для этого запроса уже отправлен")
+	}
 	pl.code = code
-	pl.salt = randomBytes(32)
-	pl.iv = randomBytes(16)
+	pl.salt, err = randomBytes(32)
+	if err != nil {
+		return fmt.Errorf("не удалось создать соль: %w", err)
+	}
+	pl.iv, err = randomBytes(16)
+	if err != nil {
+		return fmt.Errorf("не удалось создать IV: %w", err)
+	}
 	pl.kp = keys.NewKeyPair()
 
 	key := pbkdf2.Key([]byte(code), pl.salt, 2<<16, 32, sha256.New)
@@ -160,16 +191,20 @@ func (cli *Client) ApproveLinkCode(ctx context.Context, code string) error {
 
 // finishLinkCode вызывать из обработчика уведомлений со стадией companion_finish.
 func (cli *Client) finishLinkCode(ctx context.Context, node *waBinary.Node) error {
-	pl, err := currentPendingLink()
+	pl, err := currentPendingLink(cli)
 	if err != nil {
 		return err
 	}
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
 	if pl.kp == nil {
 		return errors.New("primary_hello ещё не отправлен")
 	}
 	defer func() {
 		pendingLinkLock.Lock()
-		pendingLinkCur = nil
+		if pendingLinks[cli] == pl {
+			delete(pendingLinks, cli)
+		}
 		pendingLinkLock.Unlock()
 	}()
 
@@ -213,8 +248,15 @@ func (cli *Client) finishLinkCode(ctx context.Context, node *waBinary.Node) erro
 	if err != nil {
 		return err
 	}
-	if _, err = gcm.Open(nil, bundle[32:44], bundle[44:], nil); err != nil {
+	plaintext, err := gcm.Open(nil, bundle[32:44], bundle[44:], nil)
+	if err != nil {
 		return fmt.Errorf("key bundle не расшифрован: %w", err)
+	}
+	if len(plaintext) != 96 {
+		return fmt.Errorf("неожиданная длина расшифрованного key bundle: %d", len(plaintext))
+	}
+	if !bytes.Equal(plaintext[32:64], cli.Store.IdentityKey.Pub[:]) {
+		return errors.New("key bundle содержит другой primary identity key")
 	}
 
 	_, err = cli.sendIQ(ctx, infoQuery{
