@@ -72,11 +72,11 @@ func TestPrimaryADVIdentityDefaultsToE2EE(t *testing.T) {
 }
 
 func TestSidecarInputValidators(t *testing.T) {
-	if !validASCIIDigits("15551234567", 8, 15) {
+	if !validPhoneNumber("15551234567") {
 		t.Fatal("valid ASCII phone number was rejected")
 	}
 	for _, value := range []string{"0123456789", "١٢٣٤٥٦٧٨", "1234567890123456"} {
-		if validASCIIDigits(value, 8, 15) {
+		if validPhoneNumber(value) {
 			t.Errorf("invalid phone input %q was accepted", value)
 		}
 	}
