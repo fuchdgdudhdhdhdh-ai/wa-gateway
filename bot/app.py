@@ -148,6 +148,8 @@ async def internal_status(request: Request, x_internal_secret: str | None = Head
         )
     elif telegram_id and payload.get("status") == "logged_out":
         await repository.delete_user(telegram_id)
+        from bot.handlers import link_waiting
+        link_waiting.discard(telegram_id)
         await telegram_bot.send_message(
             telegram_id,
             "WhatsApp-сессия была отключена. Чтобы подключить номер заново, отправь /start.",
