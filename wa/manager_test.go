@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"testing"
 
+	"go.mau.fi/libsignal/ecc"
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/util/keys"
 )
@@ -12,7 +15,9 @@ func TestEnsurePrimaryAccountIdentity(t *testing.T) {
 	identityKey := keys.NewKeyPair()
 	device := &store.Device{IdentityKey: identityKey}
 
-	ensurePrimaryAccountIdentity(device)
+	if err := ensurePrimaryAccountIdentity(device); err != nil {
+		t.Fatal(err)
+	}
 	if device.Account == nil {
 		t.Fatal("account identity was not initialized")
 	}
@@ -28,9 +33,40 @@ func TestEnsurePrimaryAccountIdentity(t *testing.T) {
 		t.Fatal("account signature key does not match the device identity key")
 	}
 
+	publicKey := ecc.NewDjbECPublicKey(*identityKey.Pub)
+	accountMessage := append(append([]byte{}, whatsmeow.AdvAccountSignaturePrefix...), device.Account.Details...)
+	var accountSignature [64]byte
+	copy(accountSignature[:], device.Account.AccountSignature)
+	if !ecc.VerifySignature(publicKey, accountMessage, accountSignature) {
+		t.Fatal("primary account signature is invalid")
+	}
+
+	deviceMessage := append(append([]byte{}, whatsmeow.AdvDeviceSignaturePrefix...), device.Account.Details...)
+	deviceMessage = append(deviceMessage, identityKey.Pub[:]...)
+	deviceMessage = append(deviceMessage, device.Account.AccountSignatureKey...)
+	var deviceSignature [64]byte
+	copy(deviceSignature[:], device.Account.DeviceSignature)
+	if !ecc.VerifySignature(publicKey, deviceMessage, deviceSignature) {
+		t.Fatal("primary device signature is invalid")
+	}
+
 	existing := device.Account
-	ensurePrimaryAccountIdentity(device)
+	if err := ensurePrimaryAccountIdentity(device); err != nil {
+		t.Fatal(err)
+	}
 	if device.Account != existing {
 		t.Fatal("existing account identity was unexpectedly replaced")
+	}
+}
+
+func TestEnsurePrimaryAccountIdentityRejectsMissingKey(t *testing.T) {
+	if err := ensurePrimaryAccountIdentity(&store.Device{}); err == nil {
+		t.Fatal("expected an error when the device identity key is missing")
+	}
+}
+
+func TestPrimaryADVIdentityDefaultsToE2EE(t *testing.T) {
+	if got := (&waAdv.ADVDeviceIdentity{}).GetDeviceType(); got != waAdv.ADVEncryptionType_E2EE {
+		t.Fatalf("default device type = %v, want E2EE", got)
 	}
 }
