@@ -32,6 +32,7 @@ class Repository:
             expected = {
                 "users": {"telegram_id", "phone", "jid", "push_name", "device_id", "created_at"},
                 "pair_requests": {"telegram_id", "phone", "attempts", "issued_at", "expires_at"},
+                "wa_gateway_device_owners": {"telegram_id", "device_id", "phone", "push_name", "updated_at"},
             }
             for table, columns in expected.items():
                 rows = await conn.fetch(
