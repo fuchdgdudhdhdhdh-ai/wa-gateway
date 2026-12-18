@@ -18,7 +18,7 @@ func TestValidProfileName(t *testing.T) {
 			t.Errorf("valid profile name %q rejected", name)
 		}
 	}
-	for _, name := range []string{"", " ", "x", strings.Repeat("a", 26), "bad\nname"} {
+	for _, name := range []string{"", " ", "x", "123456", strings.Repeat("a", 26), "bad\nname"} {
 		if validProfileName(name) {
 			t.Errorf("invalid profile name %q accepted", name)
 		}
