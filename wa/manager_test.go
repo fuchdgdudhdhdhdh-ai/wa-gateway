@@ -70,3 +70,28 @@ func TestPrimaryADVIdentityDefaultsToE2EE(t *testing.T) {
 		t.Fatalf("default device type = %v, want E2EE", got)
 	}
 }
+
+func TestSidecarInputValidators(t *testing.T) {
+	if !validASCIIDigits("15551234567", 8, 15) {
+		t.Fatal("valid ASCII phone number was rejected")
+	}
+	for _, value := range []string{"0123456789", "١٢٣٤٥٦٧٨", "1234567890123456"} {
+		if validASCIIDigits(value, 8, 15) {
+			t.Errorf("invalid phone input %q was accepted", value)
+		}
+	}
+	if !validASCIIDigits("123456", 6, 6) {
+		t.Fatal("valid six-digit code was rejected")
+	}
+	if validASCIIDigits("12345a", 6, 6) {
+		t.Fatal("non-digit code was accepted")
+	}
+	if !validLinkCode("ABCD1234") {
+		t.Fatal("valid link code was rejected")
+	}
+	for _, value := range []string{"ABCD-1234", "ABCD１２３４", "1234567", "abcdefgh"} {
+		if validLinkCode(value) {
+			t.Errorf("invalid link code %q was accepted", value)
+		}
+	}
+}
