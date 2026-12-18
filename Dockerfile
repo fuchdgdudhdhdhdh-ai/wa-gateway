@@ -11,4 +11,4 @@ COPY bot ./bot
 COPY db ./db
 COPY --from=go-build /out/wa-sidecar ./wa-sidecar
 ENV PYTHONUNBUFFERED=1
-CMD ["sh", "-c", "uvicorn bot.app:app --host 0.0.0.0 --port $PORT"]
+CMD ["sh", "-c", "uvicorn bot.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
