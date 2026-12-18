@@ -210,9 +210,14 @@ async def choose_method(query: CallbackQuery, state: FSMContext):
             await repo.delete_pair_request(user_id)
         except Exception:
             pass
-        await state.set_state(Registration.method)
-        if query.message:
-            await query.message.answer(f"Не удалось запросить код: {human_error(str(exc))}")
+        if isinstance(exc, WAClientError) and _is_phone_unavailable(exc):
+            await state.clear()
+            if query.message:
+                await query.message.answer(f"{human_error(str(exc))} Попробуй другой номер через /start.")
+        else:
+            await state.set_state(Registration.method)
+            if query.message:
+                await query.message.answer(f"Не удалось запросить код: {human_error(str(exc))}")
         return
 
     await state.set_state(Registration.code)
