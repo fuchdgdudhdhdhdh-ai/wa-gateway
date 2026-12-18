@@ -81,8 +81,12 @@ func (cli *Client) HandleLinkCodeRequest(ctx context.Context, node *waBinary.Nod
 		return errors.New("некорректный link_code_pairing_ref")
 	}
 
+	jid := ag.JID("jid")
+	if jid.User == "" || jid.Server != types.DefaultUserServer {
+		return errors.New("некорректный JID основного устройства")
+	}
 	pl := &pendingLink{
-		jid:       ag.JID("jid"),
+		jid:       jid,
 		ref:       ref,
 		companion: companion,
 		expires:   time.Now().Add(linkCodeTTL),
