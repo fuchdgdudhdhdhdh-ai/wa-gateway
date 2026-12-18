@@ -2,9 +2,12 @@ package whatsmeow
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
@@ -71,6 +74,25 @@ func TestMapRegReasonTemporarilyUnavailable(t *testing.T) {
 	}
 }
 
+func testAndroidTokenMaterialJSON() string {
+	secretKey := bytes.Repeat([]byte{0x42}, 64)
+	classesDexMD5 := bytes.Repeat([]byte{0x24}, 16)
+	certificate := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
+	material := androidTokenMaterialJSON{
+		PackageName:   "com.whatsapp",
+		SecretKey:     base64.StdEncoding.EncodeToString(secretKey),
+		ClassesDexMD5: base64.StdEncoding.EncodeToString(classesDexMD5),
+		Certificates:  []string{base64.StdEncoding.EncodeToString(certificate)},
+	}
+	encoded, _ := json.Marshal(material)
+	return string(encoded)
+}
+
+func setTestAndroidTokenMaterial(t *testing.T) {
+	t.Helper()
+	t.Setenv(androidTokenMaterialEnv, testAndroidTokenMaterialJSON())
+}
+
 func newRegistrationTestDevice() *store.Device {
 	identity := waKeys.NewKeyPair()
 	return &store.Device{
@@ -82,7 +104,41 @@ func newRegistrationTestDevice() *store.Device {
 	}
 }
 
+func TestComputeAndroidRegistrationTokenMatchesHMAC(t *testing.T) {
+	materialJSON := testAndroidTokenMaterialJSON()
+	got, err := computeAndroidRegistrationToken("791234567", materialJSON)
+	if err != nil {
+		t.Fatalf("computeAndroidRegistrationToken returned error: %v", err)
+	}
+
+	secretKey := bytes.Repeat([]byte{0x42}, 64)
+	classesDexMD5 := bytes.Repeat([]byte{0x24}, 16)
+	certificate := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
+	mac := hmac.New(sha1.New, secretKey)
+	_, _ = mac.Write(certificate)
+	_, _ = mac.Write(classesDexMD5)
+	_, _ = mac.Write([]byte("791234567"))
+	want := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	if got != want {
+		t.Fatalf("registration token = %q, want %q", got, want)
+	}
+	otherNumber, err := computeAndroidRegistrationToken("791234568", materialJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherNumber == got {
+		t.Fatal("registration token must be bound to the national phone number")
+	}
+}
+
+func TestComputeAndroidRegistrationTokenRejectsMissingMaterial(t *testing.T) {
+	if _, err := computeAndroidRegistrationToken("791234567", ""); err == nil {
+		t.Fatal("missing Android APK material should be rejected")
+	}
+}
+
 func TestBuildCodeRequestForm(t *testing.T) {
+	setTestAndroidTokenMaterial(t)
 	device := newRegistrationTestDevice()
 	body, err := buildCodeRequestForm(RegisterOptions{
 		CC: "41", Phone: "791234567", Method: "sms", MCC: "228", MNC: "01",
@@ -130,6 +186,7 @@ func TestBuildCodeRequestForm(t *testing.T) {
 }
 
 func TestBuildCodeRequestFormIncludesKeyBundle(t *testing.T) {
+	setTestAndroidTokenMaterial(t)
 	device := newRegistrationTestDevice()
 	body, err := buildCodeRequestForm(RegisterOptions{
 		CC: "41", Phone: "791234567", Method: "sms",
@@ -174,6 +231,7 @@ func TestBuildCodeRequestFormIncludesKeyBundle(t *testing.T) {
 }
 
 func TestBuildCodeRequestFormIncludesAttestation(t *testing.T) {
+	setTestAndroidTokenMaterial(t)
 	body, err := buildCodeRequestForm(RegisterOptions{
 		CC: "41", Phone: "791234567", Method: "voice",
 	}, newRegistrationTestDevice(), "test-attestation")
@@ -190,6 +248,7 @@ func TestBuildCodeRequestFormIncludesAttestation(t *testing.T) {
 }
 
 func TestRegistrationFingerprintStableAcrossRequests(t *testing.T) {
+	setTestAndroidTokenMaterial(t)
 	device := newRegistrationTestDevice()
 	opts := RegisterOptions{CC: "41", Phone: "791234567", Method: "sms"}
 	first, err := buildCodeRequestForm(opts, device, "")
@@ -210,6 +269,7 @@ func TestRegistrationFingerprintStableAcrossRequests(t *testing.T) {
 }
 
 func TestBuildCodeRequestFormNormalizesRegistrationID(t *testing.T) {
+	setTestAndroidTokenMaterial(t)
 	device := newRegistrationTestDevice()
 	device.RegistrationID = 0xffffffff
 	body, err := buildCodeRequestForm(RegisterOptions{
