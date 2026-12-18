@@ -42,7 +42,7 @@ def test_human_error_includes_whatsapp_retry_after():
 
 def test_name_rejects_control_characters():
     assert validate_name("Alice")
-    assert validate_name("bad\\nname") is None
+    assert validate_name("bad\nname") is None
 
 
 def test_validators_reject_non_string_inputs():
