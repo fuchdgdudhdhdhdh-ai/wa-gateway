@@ -29,6 +29,10 @@ func validASCIIDigits(value string, min, max int) bool {
 	return true
 }
 
+func validPhoneNumber(value string) bool {
+	return validASCIIDigits(value, 8, 15) && !strings.HasPrefix(value, "0")
+}
+
 func validLinkCode(value string) bool {
 	if len(value) != 8 {
 		return false
@@ -49,7 +53,7 @@ func(s *apiServer)routes()http.Handler{
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"status":"ok"})})
 	mux.HandleFunc("POST /api/request-code",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Phone string `json:"phone"`;Method string `json:"method"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||!validASCIIDigits(in.Phone,8,15)||strings.HasPrefix(in.Phone,"0")||(in.Method!="sms"&&in.Method!="voice"){writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||!validPhoneNumber(in.Phone)||(in.Method!="sms"&&in.Method!="voice"){writeJSON(w,400,map[string]string{"error":"invalid request"});return}
 		ctx,cancel:=context.WithTimeout(r.Context(),35*time.Second);defer cancel()
 		if err:=s.manager.RequestCode(ctx,in.TelegramID,in.Phone,in.Method);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return}
 		writeJSON(w,200,map[string]string{"status":"code_requested"})
