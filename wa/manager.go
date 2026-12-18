@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types/events"
@@ -95,11 +96,24 @@ func (m *Manager) RequestCode(ctx context.Context,id int64,rawPhone,method strin
 	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return err}
 	return client.RequestCode(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,Method:method,VName:"User"})
 }
+func ensurePrimaryAccountIdentity(device *store.Device) {
+	if device == nil || device.Account != nil {
+		return
+	}
+	device.Account = &waAdv.ADVSignedDeviceIdentity{
+		Details:             []byte{},
+		AccountSignatureKey: append([]byte(nil), device.IdentityKey.Pub[:]...),
+		AccountSignature:    make([]byte, 64),
+		DeviceSignature:     make([]byte, 64),
+	}
+}
+
 func (m *Manager) Register(ctx context.Context,id int64,rawPhone,code,name string)(string,error){
 	client,device,err:=m.clientFor(id); if err!=nil{return "",err}
 	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return "",err}
 	if err=client.Register(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,VName:name},code);err!=nil{return "",err}
 	device.PushName=name
+	ensurePrimaryAccountIdentity(device)
 	if err=device.Save(ctx);err!=nil{return "",err}
 	deviceID:=""; if device.ID!=nil{deviceID=device.ID.String()}
 	_ = m.callbackJSON(ctx,"/internal/status",map[string]any{"event":"registered","telegram_id":id,"status":"registered","device_id":deviceID,"phone":rawPhone,"push_name":name},nil)
