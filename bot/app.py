@@ -93,12 +93,12 @@ def update_user_id(data: dict) -> int | None:
     return None
 
 
-async def process_update(data: dict):
+async def process_update(data: dict) -> bool:
     try:
         uid = update_user_id(data)
         if uid is None:
             await dispatcher.feed_raw_update(telegram_bot, data)
-            return
+            return True
         entry = _user_locks.setdefault(uid, [asyncio.Lock(), 0])
         entry[1] += 1
         try:
@@ -108,10 +108,18 @@ async def process_update(data: dict):
             entry[1] -= 1
             if entry[1] == 0:
                 _user_locks.pop(uid, None)
+        return True
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception("failed to process telegram update")
+        return False
+
+
+async def process_update_with_retry(data: dict, update_id: int | None):
+    succeeded = await process_update(data)
+    if not succeeded and update_id is not None:
+        _seen_update_ids.pop(update_id, None)
 
 
 @asynccontextmanager
@@ -203,7 +211,7 @@ async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: st
             _seen_update_ids.popitem(last=False)
     # Answer Telegram immediately: handlers may wait up to 90s for the sidecar,
     # and a slow webhook response makes Telegram re-deliver the same update.
-    task = asyncio.create_task(process_update(data))
+    task = asyncio.create_task(process_update_with_retry(data, update_id if isinstance(update_id, int) and not isinstance(update_id, bool) else None))
     update_tasks.add(task)
     task.add_done_callback(update_tasks.discard)
     return {"ok": True}
