@@ -218,6 +218,6 @@ def human_error(error: str) -> str:
         return "код истёк, запроси новый"
     if "attest" in value:
         return "сервер требует attestation, попробуй позже"
-    if "срок действия" in value or "pending link" in value:
+    if "срок действия" in value or "pending link" in value or "нет ожидающего" in value:
         return "код устарел, начни заново"
     return error
