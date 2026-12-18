@@ -1,8 +1,6 @@
 name: Vendor Go dependencies
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -10,6 +8,7 @@ permissions:
 
 jobs:
   vendor:
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -18,9 +17,9 @@ jobs:
           ref: main
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v5
         with:
-          go-version: "1.26.0"
+          go-version: '1.26.x'
 
       - name: Generate vendor tree and checksums
         shell: bash
