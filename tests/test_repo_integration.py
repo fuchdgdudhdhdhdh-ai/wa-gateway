@@ -11,10 +11,10 @@ def test_empty_database_url_raises_typed_schema_error():
         asyncio.run(Repository.connect(""))
 
 
-@pytest.mark.skipif(not os.getenv("DATABASE_URL"), reason="DATABASE_URL is not configured")
+@pytest.mark.skipif(not os.getenv("WA_GATEWAY_TEST_DATABASE_URL"), reason="WA_GATEWAY_TEST_DATABASE_URL is not configured")
 def test_postgres_migrations_and_repository_roundtrip():
     async def scenario():
-        repository = await Repository.connect(os.environ["DATABASE_URL"])
+        repository = await Repository.connect(os.environ["WA_GATEWAY_TEST_DATABASE_URL"])
         telegram_id = 987654321012345
         device_id = "15551234567@s.whatsapp.net"
         try:
