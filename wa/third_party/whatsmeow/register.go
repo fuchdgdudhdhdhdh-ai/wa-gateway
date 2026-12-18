@@ -152,19 +152,14 @@ func (cli *Client) Register(ctx context.Context, opts RegisterOptions, code stri
 	form.Set("skey", base64.StdEncoding.EncodeToString(cli.Store.SignedPreKey.Pub[:]))
 	form.Set("sig", base64.StdEncoding.EncodeToString(cli.Store.SignedPreKey.Signature[:]))
 
-	out, err := cli.regPost(ctx, "/register", form)
-	if err != nil {
+	if _, err := cli.regPost(ctx, "/register", form); err != nil {
 		return err
 	}
 
-	cli.Store.ID = types.NewJID(opts.Phone, types.DefaultUserServer)
-	cli.Store.Platform = "android"
+	jid := types.NewJID(opts.Phone, types.DefaultUserServer)
+	cli.Store.ID = &jid
+	cli.Store.Platform = types.Platform("android")
 	cli.Store.PushName = opts.VName
-	cli.Store.RoutingInfo = types.RoutingInfo{
-		CRSC: out.Routing.CRSC,
-		DC:   out.Routing.DC,
-		Edge: out.Routing.Edge,
-	}
 	return cli.Connect()
 }
 
