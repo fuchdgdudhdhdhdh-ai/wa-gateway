@@ -58,6 +58,7 @@ func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.C
 			deviceID:=""; if device.ID!=nil { deviceID=device.ID.String() }
 			_ = m.callbackJSON(m.ctx,"/internal/status",map[string]any{"telegram_id":telegramID,"status":"connected","device_id":deviceID},nil)
 		case *events.LoggedOut:
+			client.ClearPendingLink()
 			if device != nil {
 				if err := device.Delete(m.ctx); err != nil {
 					m.callbackJSON(m.ctx, "/internal/status", map[string]any{"telegram_id": telegramID, "status": "logged_out", "error": err.Error()}, nil)
