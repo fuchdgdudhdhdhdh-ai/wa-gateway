@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -24,6 +25,8 @@ type Manager struct {
 	mu sync.RWMutex
 	clients map[int64]*whatsmeow.Client
 	devices map[int64]*store.Device
+	opMu sync.Mutex
+	userLocks map[int64]*sync.Mutex
 	callback string
 	secret string
 	http *http.Client
@@ -36,7 +39,7 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 	}
 	container, err := sqlstore.New(ctx, "pgx", databaseURL, nil)
 	if err != nil { return nil, fmt.Errorf("open whatsmeow store: %w", err) }
-	m := &Manager{container:container, clients:map[int64]*whatsmeow.Client{}, devices:map[int64]*store.Device{}, callback:callback, secret:secret, http:&http.Client{Timeout:10*time.Second}, ctx:ctx}
+	m := &Manager{container:container, clients:map[int64]*whatsmeow.Client{}, devices:map[int64]*store.Device{}, userLocks:map[int64]*sync.Mutex{}, callback:callback, secret:secret, http:&http.Client{Timeout:10*time.Second}, ctx:ctx}
 	devices, err := container.GetAllDevices(ctx)
 	if err != nil { _ = container.Close(); return nil, fmt.Errorf("load saved devices: %w", err) }
 	for _, device := range devices {
@@ -105,20 +108,43 @@ func (m *Manager) callbackJSON(ctx context.Context,path string,payload any,out a
 	return nil
 }
 
-func (m *Manager) clientFor(id int64) (*whatsmeow.Client,*store.Device,error) {
-	m.mu.RLock(); client,device:=m.clients[id],m.devices[id]; m.mu.RUnlock()
-	if client!=nil{return client,device,nil}
-	device=m.container.NewDevice(); client=m.newClient(device,id)
-	m.mu.Lock()
-	if existing:=m.clients[id]; existing!=nil { existingDevice:=m.devices[id]; m.mu.Unlock(); return existing,existingDevice,nil }
-	m.clients[id]=client; m.devices[id]=device; m.mu.Unlock()
-	return client,device,nil
+func (m *Manager) userLock(id int64) *sync.Mutex {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	lock := m.userLocks[id]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		m.userLocks[id] = lock
+	}
+	return lock
 }
 
-func (m *Manager) RequestCode(ctx context.Context,id int64,rawPhone,method string) error {
-	client,_,err:=m.clientFor(id); if err!=nil{return err}
-	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return err}
-	return client.RequestCode(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,Method:method,VName:"User"})
+func (m *Manager) clientFor(id int64) (*whatsmeow.Client, *store.Device, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if client := m.clients[id]; client != nil {
+		return client, m.devices[id], nil
+	}
+	device := m.container.NewDevice()
+	client := m.newClient(device, id)
+	m.clients[id] = client
+	m.devices[id] = device
+	return client, device, nil
+}
+
+func (m *Manager) RequestCode(ctx context.Context, id int64, rawPhone, method string) error {
+	lock := m.userLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	client, _, err := m.clientFor(id)
+	if err != nil {
+		return err
+	}
+	cc, phone, err := whatsmeow.SplitPhone(rawPhone)
+	if err != nil {
+		return err
+	}
+	return client.RequestCode(ctx, whatsmeow.RegisterOptions{CC: cc, Phone: phone, Method: method, VName: "User"})
 }
 func ensurePrimaryAccountIdentity(device *store.Device) error {
 	if device == nil || device.IdentityKey == nil || device.IdentityKey.Pub == nil || device.IdentityKey.Priv == nil {
@@ -155,33 +181,120 @@ func ensurePrimaryAccountIdentity(device *store.Device) error {
 	return nil
 }
 
-func (m *Manager) Register(ctx context.Context,id int64,rawPhone,code,name string)(string,error){
-	client,device,err:=m.clientFor(id); if err!=nil{return "",err}
-	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return "",err}
-	if err=client.Register(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,VName:name},code);err!=nil{return "",err}
+func (m *Manager) Register(ctx context.Context, id int64, rawPhone, code, name string) (string, error) {
+	lock := m.userLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+
+	client, device, err := m.clientFor(id)
+	if err != nil {
+		return "", err
+	}
+	cc, phone, err := whatsmeow.SplitPhone(rawPhone)
+	if err != nil {
+		return "", err
+	}
+
+	// A prior HTTP request may have timed out after WhatsApp accepted the code.
+	// Store.ID is set by whatsmeow.Register as soon as the server confirms the
+	// registration, before its initial websocket connection is attempted. Use
+	// that durable signal to make retries idempotent and never submit the code twice.
+	if device.ID == nil {
+		registerErr := client.Register(ctx, whatsmeow.RegisterOptions{
+			CC: cc, Phone: phone, VName: name,
+		}, code)
+		if registerErr != nil && device.ID == nil {
+			return "", registerErr
+		}
+		if registerErr != nil {
+			log.Printf("WhatsApp accepted registration for telegram user %d but initial connect failed: %v", id, registerErr)
+		}
+	} else if !client.IsConnected() {
+		if connectErr := client.Connect(); connectErr != nil {
+			log.Printf("reconnect registered WhatsApp device for telegram user %d: %v", id, connectErr)
+		}
+	}
+
 	device.PushName = name
 	if err = ensurePrimaryAccountIdentity(device); err != nil {
 		return "", err
 	}
 	if err = device.Save(ctx); err != nil {
-		return "", err
+		return "", fmt.Errorf("WhatsApp registration succeeded but device persistence failed: %w", err)
 	}
-	deviceID:=""; if device.ID!=nil{deviceID=device.ID.String()}
-	_ = m.callbackJSON(ctx,"/internal/status",map[string]any{"event":"registered","telegram_id":id,"status":"registered","device_id":deviceID,"phone":rawPhone,"push_name":name},nil)
-	return deviceID,nil
+	deviceID := ""
+	if device.ID != nil {
+		deviceID = device.ID.String()
+	}
+	if deviceID == "" {
+		return "", fmt.Errorf("WhatsApp registered without a device identifier")
+	}
+
+	callbackCtx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
+	defer cancel()
+	callbackErr := m.callbackJSONRetry(callbackCtx, "/internal/status", map[string]any{
+		"event": "registered", "telegram_id": id, "status": "registered",
+		"device_id": deviceID, "phone": rawPhone, "push_name": name,
+	}, nil)
+	if callbackErr != nil {
+		return deviceID, fmt.Errorf("WhatsApp registration is saved, but local account sync is pending: %w", callbackErr)
+	}
+	return deviceID, nil
 }
-func (m *Manager) SetName(ctx context.Context,id int64,name string)error{
-	_,device,err:=m.clientFor(id);if err!=nil{return err};device.PushName=name
-	if err=device.Save(ctx);err!=nil{return err}
-	return m.callbackJSON(ctx,"/internal/status",map[string]any{"telegram_id":id,"status":"connected","push_name":name},nil)
+
+func (m *Manager) SetName(ctx context.Context, id int64, name string) error {
+	lock := m.userLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	_, device, err := m.clientFor(id)
+	if err != nil {
+		return err
+	}
+	device.PushName = name
+	if err = device.Save(ctx); err != nil {
+		return err
+	}
+	return m.callbackJSONRetry(ctx, "/internal/status", map[string]any{
+		"telegram_id": id, "status": "connected", "push_name": name,
+	}, nil)
 }
-func (m *Manager) ApproveLink(ctx context.Context,id int64,code string)error{
-	client,_,err:=m.clientFor(id);if err!=nil{return err};return client.ApproveLinkCode(ctx,code)
+
+func (m *Manager) ApproveLink(ctx context.Context, id int64, code string) error {
+	lock := m.userLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	client, _, err := m.clientFor(id)
+	if err != nil {
+		return err
+	}
+	return client.ApproveLinkCode(ctx, code)
 }
-func (m *Manager) Logout(ctx context.Context,id int64)error{
-	client,device,err:=m.clientFor(id);if err!=nil{return err}
-	if client.IsLoggedIn(){if err=client.Logout(ctx);err!=nil{return err}}else{client.Disconnect();if device!=nil{_ = device.Delete(ctx)}}
-	m.mu.Lock();delete(m.clients,id);delete(m.devices,id);m.mu.Unlock();return nil
+
+func (m *Manager) Logout(ctx context.Context, id int64) error {
+	lock := m.userLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	client, device, err := m.clientFor(id)
+	if err != nil {
+		return err
+	}
+	if client.IsLoggedIn() {
+		if err = client.Logout(ctx); err != nil {
+			return err
+		}
+	} else {
+		client.Disconnect()
+		if device != nil {
+			if err = device.Delete(ctx); err != nil {
+				return fmt.Errorf("delete WhatsApp device: %w", err)
+			}
+		}
+	}
+	m.mu.Lock()
+	delete(m.clients, id)
+	delete(m.devices, id)
+	m.mu.Unlock()
+	return nil
 }
 func (m *Manager) Status(id int64)map[string]any{
 	m.mu.RLock();client,device:=m.clients[id],m.devices[id];m.mu.RUnlock()
