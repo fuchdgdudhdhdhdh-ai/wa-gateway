@@ -101,11 +101,35 @@ def _is_missing_session(exc: WAClientError) -> bool:
 
 @router.message(Command("start"))
 async def start(message: Message, state: FSMContext):
-    existing = await repo.get_user(message.from_user.id)
+    user_id = message.from_user.id
+    existing = await repo.get_user(user_id)
     if existing:
         await state.clear()
         await message.answer("Сессия уже подключена. Команды: /status, /link, /logout")
         return
+
+    # If the previous registration completed but its Telegram callback was
+    # interrupted, recover the user row from the sidecar's durable owner record.
+    try:
+        recovered = await wa.status(user_id)
+    except WAClientError:
+        recovered = {}
+    if recovered.get("device_id") and recovered.get("phone"):
+        try:
+            await repo.upsert_user(
+                user_id,
+                recovered["phone"],
+                recovered["device_id"],
+                recovered.get("push_name") or "User",
+            )
+            await repo.delete_pair_request(user_id)
+        except Exception:
+            await message.answer("WhatsApp-сессия найдена, но запись не восстановилась. Повтори /start ещё раз.")
+            return
+        await state.clear()
+        await message.answer("Нашёл и восстановил существующую WhatsApp-сессию. Команды: /status, /link, /logout")
+        return
+
     await state.clear()
     await state.set_state(Registration.phone)
     await message.answer("Отправь номер WhatsApp в международном формате, только цифры (8–15).")
