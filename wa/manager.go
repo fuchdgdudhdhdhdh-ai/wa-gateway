@@ -213,9 +213,10 @@ func (m *Manager) Register(ctx context.Context, id int64, rawPhone, code, name s
 		if registerErr != nil {
 			log.Printf("WhatsApp accepted registration for telegram user %d but initial connect failed: %v", id, registerErr)
 		}
-	} else if !client.IsConnected() {
+	}
+	if !client.IsConnected() {
 		if connectErr := client.Connect(); connectErr != nil {
-			log.Printf("reconnect registered WhatsApp device for telegram user %d: %v", id, connectErr)
+			log.Printf("connect registered WhatsApp device for telegram user %d: %v", id, connectErr)
 		}
 	}
 
