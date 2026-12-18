@@ -158,7 +158,8 @@ async def receive_code(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     try:
-        await wa.register(message.from_user.id, data["phone"], code, "User")
+        registration = await wa.register(message.from_user.id, data["phone"], code, "User")
+        await state.update_data(device_id=registration.get("device_id") or None)
         await repo.delete_pair_request(message.from_user.id)
         await state.set_state(Registration.name)
         await message.answer("Введи имя профиля (2–25 символов) или отправь «User».")
@@ -177,7 +178,9 @@ async def receive_name(message: Message, state: FSMContext):
         await message.answer(f"Не удалось сохранить имя: {human_error(str(exc))}")
         return
     data = await state.get_data()
-    await repo.upsert_user(message.from_user.id, data.get("phone", ""), None, name)
+    await repo.upsert_user(
+        message.from_user.id, data.get("phone", ""), data.get("device_id"), name
+    )
     await state.clear()
     await message.answer("Готово. WhatsApp-сессия подключена.", reply_markup=link_keyboard())
 
