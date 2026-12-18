@@ -29,14 +29,14 @@ async def lifespan(app: FastAPI):
     telegram_bot = Bot(config.bot_token)
     dispatcher.include_router(router)
     set_dependencies(repository)
-    sidecar_path = os.getenv("WA_SIDECAR_BINARY", "./wa-sidecar")
-    if os.path.isfile(sidecar_path):
-        sidecar_process = subprocess.Popen([sidecar_path], env=os.environ.copy())
     if config.webhook_url:
         await telegram_bot.set_webhook(
             config.webhook_url.rstrip("/") + "/telegram/webhook",
             secret_token=config.webhook_secret or None,
         )
+    sidecar_path = os.getenv("WA_SIDECAR_BINARY", "./wa-sidecar")
+    if os.path.isfile(sidecar_path):
+        sidecar_process = subprocess.Popen([sidecar_path], env=os.environ.copy())
     yield
     if sidecar_process and sidecar_process.poll() is None:
         sidecar_process.terminate()
