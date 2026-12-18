@@ -41,7 +41,7 @@ func validPhoneNumber(value string) bool {
 func validProfileName(value string) bool {
 	value = strings.TrimSpace(value)
 	runes := []rune(value)
-	if len(runes) < 2 || len(runes) > 25 {
+	if len(runes) < 2 || len(runes) > 25 || validASCIIDigits(value, 6, 6) {
 		return false
 	}
 	for _, char := range runes {
