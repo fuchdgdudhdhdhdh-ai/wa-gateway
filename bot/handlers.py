@@ -1,9 +1,11 @@
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 import time
+import re
 
 from aiogram import F, Router
 from aiogram.filters import Command
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
@@ -113,16 +115,25 @@ async def choose_method(query: CallbackQuery, state: FSMContext):
     if not phone:
         await query.answer("Начни заново командой /start.", show_alert=True)
         return
+    # Acknowledge the Telegram callback before the potentially slow WhatsApp
+    # registration request. Telegram expires callback queries after a short
+    # period; answering only after the sidecar call causes "query is too old".
+    try:
+        await query.answer("Обрабатываю запрос…")
+    except TelegramBadRequest as exc:
+        # The callback may already have expired. Continue the operation, but
+        # never try to answer this callback again after the network request.
+        if "query is too old" not in str(exc).lower():
+            raise
+
     try:
         await wa.request_code(user_id, phone, method)
         await repo.save_pair_request(user_id, phone)
     except Exception as exc:
         await query.message.answer(f"Не удалось запросить код: {human_error(str(exc))}")
-        await query.answer()
         return
     await state.set_state(Registration.code)
     await query.message.answer("Введи 6-значный код из WhatsApp.")
-    await query.answer()
 
 @router.message(Registration.phone)
 async def receive_phone(message: Message, state: FSMContext):
@@ -218,6 +229,16 @@ def human_error(error: str) -> str:
         return "неверный код"
     if "код истёк" in value or "expired" in value or "too recent" in value:
         return "код истёк, запроси новый"
+    if "temporarily_unavailable" in value:
+        retry_match = re.search(r"retry_after=(\d+)", value)
+        if retry_match:
+            seconds = int(retry_match.group(1))
+            if seconds >= 3600:
+                wait = f"{(seconds + 3599) // 3600} ч."
+            else:
+                wait = f"{max(1, (seconds + 59) // 60)} мин."
+            return f"WhatsApp временно не принимает запросы на код. Повтори через {wait} или попробуй способ «Звонок»."
+        return "WhatsApp временно не принимает запросы на код. Попробуй позже или выбери способ «Звонок»."
     if "attest" in value:
         return "сервер требует attestation, попробуй позже"
     if "срок действия" in value or "pending link" in value or "нет ожидающего" in value:
