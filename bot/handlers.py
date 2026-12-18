@@ -160,7 +160,9 @@ async def receive_code(message: Message, state: FSMContext):
     data = await state.get_data()
     try:
         registration = await wa.register(message.from_user.id, data["phone"], code, "User")
-        await state.update_data(device_id=registration.get("device_id") or None)
+        device_id = registration.get("device_id") or None
+        await repo.upsert_user(message.from_user.id, data["phone"], device_id, "User")
+        await state.update_data(device_id=device_id)
         await repo.delete_pair_request(message.from_user.id)
         await state.set_state(Registration.name)
         await message.answer("Введи имя профиля (2–25 символов) или отправь «User».")
