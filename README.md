@@ -5,7 +5,7 @@ Telegram-controlled WhatsApp client gateway using Python 3.12, aiogram 3, FastAP
 ## Runtime
 
 - Python service: Telegram webhook, FSM, internal callbacks and /healthz.
-- Go sidecar: starts after the FastAPI listener is ready, listens only on 127.0.0.1:8765; every /api/* endpoint requires X-Internal-Secret. Its Python callback URL is derived from Render's PORT at startup.
+- Go sidecar: is spawned during FastAPI startup, waits briefly before initializing, and listens only on 127.0.0.1:8765; every /api/* endpoint requires X-Internal-Secret. Its Python callback URL is derived from Render's PORT at startup.
 - PostgreSQL: bot metadata and whatsmeow device store.
 - One Render Docker web service; the sidecar runs as a child process.
 
@@ -36,7 +36,7 @@ Render uses render.yaml, a managed PostgreSQL database and /healthz health check
 
 ## Допущения и непроверенное
 
-- The vendor workflow fetches upstream whatsmeow at its current default branch. The vendored upstream module declares Go 1.26.0, so wa/go.mod and both Go workflows use Go 1.26.
+- The repository carries a local whatsmeow fork in `wa/third_party/whatsmeow`, whose module declares Go 1.26.0. The vendor workflow does not update that fork; it resolves the fork's Go dependencies and regenerates `wa/vendor/`.
 - regResponse.Routing is retained to decode routing_info from the registration response, but this vendored whatsmeow version has no Store.RoutingInfo field. Registration therefore does not persist routing_info into the device store.
 - The vendored dbutil explicitly recognizes the `pgx` dialect and `pgx/v5/stdlib` registers its database/sql driver. New primary registrations construct a self-signed ADV account/device identity from the generated device identity key so SQLStore's required signature columns are populated; the signature math is regression-tested, but WhatsApp's acceptance and subsequent browser linking still require a live account check.
 - The vendored pair-primary implementation retains the supplied protocol flow. Companion-key decryption uses the companion-provided salt/IV; the received key bundle is authenticated and checked for the expected primary identity key. Pending link state is isolated per WhatsApp client and expires after 160 seconds. A complete live WhatsApp browser handshake remains unverified.
