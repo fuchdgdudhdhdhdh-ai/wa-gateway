@@ -2,12 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 
 	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/util/keys"
 )
 
@@ -93,5 +99,57 @@ func TestSidecarInputValidators(t *testing.T) {
 		if validLinkCode(value) {
 			t.Errorf("invalid link code %q was accepted", value)
 		}
+	}
+}
+
+func TestPostgresSQLStorePrimaryDevicePersistence(t *testing.T) {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("DATABASE_URL is not configured")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	container, err := sqlstore.New(ctx, "pgx", databaseURL, nil)
+	if err != nil {
+		t.Fatalf("initialize PostgreSQL whatsmeow store: %v", err)
+	}
+	defer container.Close()
+
+	device := container.NewDevice()
+	jid := types.NewJID(fmt.Sprintf("1555%010d", time.Now().UnixNano()%10_000_000_000), types.DefaultUserServer)
+	device.ID = &jid
+	if err = ensurePrimaryAccountIdentity(device); err != nil {
+		t.Fatal(err)
+	}
+	if err = device.Save(ctx); err != nil {
+		t.Fatalf("save primary device: %v", err)
+	}
+	defer func() {
+		if err := device.Delete(ctx); err != nil {
+			t.Errorf("delete test device: %v", err)
+		}
+	}()
+
+	devices, err := container.GetAllDevices(ctx)
+	if err != nil {
+		t.Fatalf("load devices from PostgreSQL: %v", err)
+	}
+	var stored *store.Device
+	for _, candidate := range devices {
+		if candidate.GetJID() == jid {
+			stored = candidate
+			break
+		}
+	}
+	if stored == nil {
+		t.Fatalf("saved device %s was not returned by GetAllDevices", jid)
+	}
+	if stored.Account == nil ||
+		len(stored.Account.AccountSignatureKey) != 32 ||
+		len(stored.Account.AccountSignature) != 64 ||
+		len(stored.Account.DeviceSignature) != 64 {
+		t.Fatal("stored primary ADV account identity is incomplete")
 	}
 }
