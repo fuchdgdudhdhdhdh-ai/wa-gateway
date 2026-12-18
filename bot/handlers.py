@@ -168,17 +168,12 @@ async def receive_code(message: Message, state: FSMContext):
     if attempts and attempts > 5:
         await message.answer("Слишком много попыток. Запроси новый код.")
         return
-    data = await state.get_data()
-    try:
-        registration = await wa.register(message.from_user.id, data["phone"], code, "User")
-        device_id = registration.get("device_id") or None
-        await repo.upsert_user(message.from_user.id, data["phone"], device_id, "User")
-        await state.update_data(device_id=device_id)
-        await repo.delete_pair_request(message.from_user.id)
-        await state.set_state(Registration.name)
-        await message.answer("Введи имя профиля (2–25 символов) или отправь «User».")
-    except WAClientError as exc:
-        await message.answer(human_error(str(exc)))
+    # Do not register with a placeholder name. The WhatsApp /register
+    # request itself requires the profile name, so collect it before consuming
+    # the one-time verification code.
+    await state.update_data(code=code)
+    await state.set_state(Registration.name)
+    await message.answer("Код принят. Теперь введи имя профиля (2–25 символов).")
 
 @router.message(Registration.name)
 async def receive_name(message: Message, state: FSMContext):
@@ -186,15 +181,24 @@ async def receive_name(message: Message, state: FSMContext):
     if not name:
         await message.answer("Имя должно содержать 2–25 символов.")
         return
-    try:
-        await wa.set_name(message.from_user.id, name)
-    except WAClientError as exc:
-        await message.answer(f"Не удалось сохранить имя: {human_error(str(exc))}")
+    if not allowed_action(message.from_user.id):
+        await message.answer("Лимит: 5 действий в минуту.")
         return
     data = await state.get_data()
-    await repo.upsert_user(
-        message.from_user.id, data.get("phone", ""), data.get("device_id"), name
-    )
+    phone = data.get("phone")
+    code = data.get("code")
+    if not phone or not code:
+        await state.clear()
+        await message.answer("Данные регистрации потеряны. Начни заново командой /start.")
+        return
+    try:
+        registration = await wa.register(message.from_user.id, phone, code, name)
+        device_id = registration.get("device_id") or None
+        await repo.upsert_user(message.from_user.id, phone, device_id, name)
+        await repo.delete_pair_request(message.from_user.id)
+    except WAClientError as exc:
+        await message.answer(f"Не удалось подключить WhatsApp: {human_error(str(exc))}")
+        return
     await state.clear()
     await message.answer("Готово. WhatsApp-сессия подключена.", reply_markup=link_keyboard())
 
