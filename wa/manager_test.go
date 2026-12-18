@@ -103,9 +103,9 @@ func TestSidecarInputValidators(t *testing.T) {
 }
 
 func TestPostgresSQLStorePrimaryDevicePersistence(t *testing.T) {
-	databaseURL := os.Getenv("DATABASE_URL")
+	databaseURL := os.Getenv("WA_GATEWAY_TEST_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DATABASE_URL is not configured")
+		t.Skip("WA_GATEWAY_TEST_DATABASE_URL is not configured")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
