@@ -300,9 +300,16 @@ func (m *Manager) Logout(ctx context.Context, id int64) error {
 	m.mu.Unlock()
 	return nil
 }
-func (m *Manager) Status(id int64)map[string]any{
-	m.mu.RLock();client,device:=m.clients[id],m.devices[id];m.mu.RUnlock()
-	if client==nil{return map[string]any{"telegram_id":id,"status":"not_found"}}
+func (m *Manager) Status(id int64) map[string]any {
+	lock := m.userLock(id)
+	lock.Lock()
+	defer lock.Unlock()
+	m.mu.RLock()
+	client, device := m.clients[id], m.devices[id]
+	m.mu.RUnlock()
+	if client == nil {
+		return map[string]any{"telegram_id": id, "status": "not_found"}
+	}
 	status := "disconnected"
 	if client.IsConnected() {
 		status = "connecting"
