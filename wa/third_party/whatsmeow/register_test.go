@@ -1,11 +1,17 @@
 package whatsmeow
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
+
+	"go.mau.fi/whatsmeow/store"
+	waKeys "go.mau.fi/whatsmeow/util/keys"
 )
 
 func TestSplitPhoneCountryCallingCodes(t *testing.T) {
@@ -65,45 +71,168 @@ func TestMapRegReasonTemporarilyUnavailable(t *testing.T) {
 	}
 }
 
-func TestBuildCodeRequestForm(t *testing.T) {
-	identity := []byte{1, 2, 3, 4}
-	form := buildCodeRequestForm(RegisterOptions{
-		CC: "41", Phone: "791234567", Method: "sms", MCC: "228", MNC: "01",
-	}, identity, "")
+func newRegistrationTestDevice() *store.Device {
+	identity := waKeys.NewKeyPair()
+	return &store.Device{
+		NoiseKey:       waKeys.NewKeyPair(),
+		IdentityKey:    identity,
+		SignedPreKey:   identity.CreateSignedPreKey(1),
+		RegistrationID: 0x1234,
+		AdvSecretKey:   []byte("0123456789abcdef0123456789abcdef"),
+	}
+}
 
+func TestBuildCodeRequestForm(t *testing.T) {
+	device := newRegistrationTestDevice()
+	body, err := buildCodeRequestForm(RegisterOptions{
+		CC: "41", Phone: "791234567", Method: "sms", MCC: "228", MNC: "01",
+	}, device, "")
+	if err != nil {
+		t.Fatalf("buildCodeRequestForm returned error: %v", err)
+	}
+	form, err := url.ParseQuery(body)
+	if err != nil {
+		t.Fatalf("ParseQuery returned error: %v", err)
+	}
 	if got := form.Get("in"); got != "791234567" {
 		t.Fatalf("in = %q, want national number", got)
 	}
 	if got := form.Get("phone"); got != "" {
 		t.Fatalf("legacy field phone unexpectedly set to %q", got)
 	}
-	if got := form.Get("id"); got != base64.StdEncoding.EncodeToString(identity) {
-		t.Fatalf("id = %q, want base64 device identity", got)
-	}
 	if got := form.Get("method"); got != "sms" {
 		t.Fatalf("method = %q, want sms", got)
+	}
+	if got := form.Get("mcc"); got != "228" {
+		t.Fatalf("mcc = %q, want 228", got)
 	}
 	if got := form.Get("sim_mcc"); got != "228" {
 		t.Fatalf("sim_mcc = %q, want 228", got)
 	}
+	if _, ok := form["platform"]; ok {
+		t.Fatal("platform must be advertised in User-Agent, not as a form parameter")
+	}
+	if got := form.Get("id"); len(got) != 16 {
+		t.Fatalf("decoded recovery id has %d bytes, want 16", len(got))
+	}
+	if got := form.Get("backup_token"); len(got) != 20 {
+		t.Fatalf("decoded backup token has %d bytes, want 20", len(got))
+	}
+	if got := form.Get("fdid"); len(got) != 36 {
+		t.Fatalf("fdid = %q, want UUID string", got)
+	}
+	if got := form.Get("expid"); got == "" {
+		t.Fatal("expid is missing")
+	}
 	if got := form.Get("attestation"); got != "" {
 		t.Fatalf("attestation should be absent, got %q", got)
 	}
-	if _, ok := form["platform"]; ok {
-		t.Fatal("platform must be advertised in User-Agent, not as a form parameter")
+}
+
+func TestBuildCodeRequestFormIncludesKeyBundle(t *testing.T) {
+	device := newRegistrationTestDevice()
+	body, err := buildCodeRequestForm(RegisterOptions{
+		CC: "41", Phone: "791234567", Method: "sms",
+	}, device, "")
+	if err != nil {
+		t.Fatalf("buildCodeRequestForm returned error: %v", err)
+	}
+	form, err := url.ParseQuery(body)
+	if err != nil {
+		t.Fatalf("ParseQuery returned error: %v", err)
+	}
+
+	decode := func(name string) []byte {
+		t.Helper()
+		value, err := base64.RawURLEncoding.DecodeString(form.Get(name))
+		if err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+		return value
+	}
+	if got := decode("authkey"); !bytes.Equal(got, device.NoiseKey.Pub[:]) {
+		t.Fatal("authkey does not match the device Noise public key")
+	}
+	if got := decode("e_ident"); !bytes.Equal(got, device.IdentityKey.Pub[:]) {
+		t.Fatal("e_ident does not match the Signal identity public key")
+	}
+	if got := decode("e_keytype"); !bytes.Equal(got, []byte{0x05}) {
+		t.Fatalf("e_keytype = %x, want 05", got)
+	}
+	if got := decode("e_regid"); len(got) != 4 || binary.BigEndian.Uint32(got) != device.RegistrationID {
+		t.Fatalf("e_regid = %x, want 4-byte big-endian %d", got, device.RegistrationID)
+	}
+	if got := decode("e_skey_id"); len(got) != 3 || binary.BigEndian.Uint32(append([]byte{0}, got...)) != device.SignedPreKey.KeyID {
+		t.Fatalf("e_skey_id = %x, want 3-byte big-endian %d", got, device.SignedPreKey.KeyID)
+	}
+	if got := decode("e_skey_val"); !bytes.Equal(got, device.SignedPreKey.Pub[:]) {
+		t.Fatal("e_skey_val does not match the signed pre-key public key")
+	}
+	if got := decode("e_skey_sig"); !bytes.Equal(got, device.SignedPreKey.Signature[:]) {
+		t.Fatal("e_skey_sig does not match the signed pre-key signature")
 	}
 }
 
 func TestBuildCodeRequestFormIncludesAttestation(t *testing.T) {
-	form := buildCodeRequestForm(RegisterOptions{
+	body, err := buildCodeRequestForm(RegisterOptions{
 		CC: "41", Phone: "791234567", Method: "voice",
-	}, []byte{1}, "test-attestation")
-
+	}, newRegistrationTestDevice(), "test-attestation")
+	if err != nil {
+		t.Fatalf("buildCodeRequestForm returned error: %v", err)
+	}
+	form, err := url.ParseQuery(body)
+	if err != nil {
+		t.Fatalf("ParseQuery returned error: %v", err)
+	}
 	if got := form.Get("attestation"); got != "test-attestation" {
-		t.Fatalf("attestation = %q, want configured token", got)
+		t.Fatalf("attestation = %q, want configured value", got)
 	}
 }
 
+func TestRegistrationFingerprintStableAcrossRequests(t *testing.T) {
+	device := newRegistrationTestDevice()
+	opts := RegisterOptions{CC: "41", Phone: "791234567", Method: "sms"}
+	first, err := buildCodeRequestForm(opts, device, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := buildCodeRequestForm(opts, device, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstForm, _ := url.ParseQuery(first)
+	secondForm, _ := url.ParseQuery(second)
+	for _, key := range []string{"fdid", "expid", "id", "backup_token"} {
+		if firstForm.Get(key) != secondForm.Get(key) {
+			t.Errorf("%s changed between repeated requests", key)
+		}
+	}
+}
+
+func TestBuildCodeRequestFormNormalizesRegistrationID(t *testing.T) {
+	device := newRegistrationTestDevice()
+	device.RegistrationID = 0xffffffff
+	body, err := buildCodeRequestForm(RegisterOptions{
+		CC: "41", Phone: "791234567", Method: "sms",
+	}, device, "")
+	if err != nil {
+		t.Fatalf("buildCodeRequestForm returned error: %v", err)
+	}
+	if device.RegistrationID == 0 || device.RegistrationID > 0x3fff {
+		t.Fatalf("registration ID = %d, want range 1..0x3fff", device.RegistrationID)
+	}
+	form, err := url.ParseQuery(body)
+	if err != nil {
+		t.Fatalf("ParseQuery returned error: %v", err)
+	}
+	encodedID, err := base64.RawURLEncoding.DecodeString(form.Get("e_regid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := binary.BigEndian.Uint32(encodedID); got != device.RegistrationID {
+		t.Fatalf("encoded registration ID = %d, want %d", got, device.RegistrationID)
+	}
+}
 
 func TestRegistrationUserAgentHasNativeAndroidShape(t *testing.T) {
 	const want = "WhatsApp/2.26.29.73 Android/14 Device/Google-Pixel_7"
