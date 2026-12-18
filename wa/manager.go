@@ -55,7 +55,16 @@ func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.C
 			deviceID:=""; if device.ID!=nil { deviceID=device.ID.String() }
 			_ = m.callbackJSON(m.ctx,"/internal/status",map[string]any{"telegram_id":telegramID,"status":"connected","device_id":deviceID},nil)
 		case *events.LoggedOut:
-			_ = m.callbackJSON(m.ctx,"/internal/status",map[string]any{"telegram_id":telegramID,"status":"logged_out"},nil)
+			if device != nil {
+				if err := device.Delete(m.ctx); err != nil {
+					m.callbackJSON(m.ctx, "/internal/status", map[string]any{"telegram_id": telegramID, "status": "logged_out", "error": err.Error()}, nil)
+				}
+			}
+			m.mu.Lock()
+			delete(m.clients, telegramID)
+			delete(m.devices, telegramID)
+			m.mu.Unlock()
+			_ = m.callbackJSON(m.ctx, "/internal/status", map[string]any{"telegram_id": telegramID, "status": "logged_out"}, nil)
 		}
 	})
 	return client
@@ -112,7 +121,13 @@ func (m *Manager) Logout(ctx context.Context,id int64)error{
 func (m *Manager) Status(id int64)map[string]any{
 	m.mu.RLock();client,device:=m.clients[id],m.devices[id];m.mu.RUnlock()
 	if client==nil{return map[string]any{"telegram_id":id,"status":"not_found"}}
-	status:="connecting";if client.IsLoggedIn(){status="connected"}
+	status := "disconnected"
+	if client.IsConnected() {
+		status = "connecting"
+		if client.IsLoggedIn() {
+			status = "connected"
+		}
+	}
 	out:=map[string]any{"telegram_id":id,"status":status};if device!=nil&&device.ID!=nil{out["device_id"]=device.ID.String()};return out
 }
 func (m *Manager) Close()error{
