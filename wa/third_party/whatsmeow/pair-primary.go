@@ -38,7 +38,7 @@ type pendingLink struct {
 
 var (
 	pendingLinkLock sync.Mutex
-	pendingLinkCur  *pendingLink
+	pendingLinks    = make(map[*Client]*pendingLink)
 )
 
 func stripDashes(code string) string {
@@ -78,24 +78,25 @@ func (cli *Client) HandleLinkCodeRequest(ctx context.Context, node *waBinary.Nod
 		expires:   time.Now().Add(linkCodeTTL),
 	}
 	pendingLinkLock.Lock()
-	pendingLinkCur = pl
+	pendingLinks[cli] = pl
 	pendingLinkLock.Unlock()
 
 	cli.dispatchEvent(&events.LinkCodeRequest{Platform: ag.OptionalString("companion_platform_display")})
 	return nil
 }
 
-func currentPendingLink() (*pendingLink, error) {
+func currentPendingLink(cli *Client) (*pendingLink, error) {
 	pendingLinkLock.Lock()
 	defer pendingLinkLock.Unlock()
-	if pendingLinkCur == nil {
+	pl := pendingLinks[cli]
+	if pl == nil {
 		return nil, errors.New("нет ожидающего запроса на привязку")
 	}
-	if time.Now().After(pendingLinkCur.expires) {
-		pendingLinkCur = nil
+	if time.Now().After(pl.expires) {
+		delete(pendingLinks, cli)
 		return nil, errors.New("срок действия запроса истёк")
 	}
-	return pendingLinkCur, nil
+	return pl, nil
 }
 
 
@@ -119,7 +120,7 @@ func currentPendingLink() (*pendingLink, error) {
  }
 
 func (cli *Client) ApproveLinkCode(ctx context.Context, code string) error {
-	pl, err := currentPendingLink()
+	pl, err := currentPendingLink(cli)
 	if err != nil {
 		return err
 	}
@@ -169,7 +170,7 @@ func (cli *Client) finishLinkCode(ctx context.Context, node *waBinary.Node) erro
 	}
 	defer func() {
 		pendingLinkLock.Lock()
-		pendingLinkCur = nil
+		delete(pendingLinks, cli)
 		pendingLinkLock.Unlock()
 	}()
 
