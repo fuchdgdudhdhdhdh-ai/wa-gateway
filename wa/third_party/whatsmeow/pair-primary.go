@@ -99,6 +99,13 @@ func (cli *Client) HandleLinkCodeRequest(ctx context.Context, node *waBinary.Nod
 	return nil
 }
 
+// ClearPendingLink discards any unfinished browser-link handshake for this client.
+func (cli *Client) ClearPendingLink() {
+	pendingLinkLock.Lock()
+	delete(pendingLinks, cli)
+	pendingLinkLock.Unlock()
+}
+
 func currentPendingLink(cli *Client) (*pendingLink, error) {
 	pendingLinkLock.Lock()
 	defer pendingLinkLock.Unlock()
