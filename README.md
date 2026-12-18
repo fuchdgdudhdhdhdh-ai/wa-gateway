@@ -21,16 +21,22 @@
 | `WEBHOOK_SECRET` | Секрет проверки Telegram webhook. При использовании Blueprint генерируется автоматически. |
 | `WA_SIDECAR_URL` | Внутренний адрес Go sidecar. Для текущего Blueprint: `http://127.0.0.1:8765`. |
 
+### Обязательные для запроса SMS/voice-кода
+
+| Переменная | Что указать |
+|---|---|
+| `WA_ANDROID_APK_MATERIAL_JSON` | Валидный JSON с материалом Android APK, извлечённым из официального WhatsApp. Без этой переменной Go sidecar намеренно откажется отправлять запрос кода. Значение храните только в закрытых переменных окружения Render. |
+
 ### Необязательные
 
 | Переменная | Когда нужна |
 |---|---|
-| `WA_ANDROID_APK_MATERIAL_JSON` | Обязательный материал для Android registration token. Это JSON, полученный из официального APK WhatsApp; его содержимое нужно хранить только в закрытой переменной окружения Render. Без него WhatsApp отвечает `missing_param token`. |\n| `WA_ATTESTATION_TOKEN` | Отдельный необязательный токен WhatsApp attestation. Он не заменяет `WA_ANDROID_APK_MATERIAL_JSON`. |
+| `WA_ATTESTATION_TOKEN` | Отдельный необязательный токен WhatsApp attestation. Он не заменяет `WA_ANDROID_APK_MATERIAL_JSON`. |
 | `WEBHOOK_URL` | Необязательный публичный URL webhook. Обычно не задавайте: приложение автоматически использует `RENDER_EXTERNAL_URL`. Укажите только если нужно переопределить автоматически определённый адрес. |
 | `PORT` | Порт HTTP-сервера. Render задаёт его автоматически; вручную на Render не устанавливайте. Локальное значение по умолчанию — `8000`. |
 | `WA_SIDECAR_PORT` | Порт Go sidecar. В текущей конфигурации используется `8765`; обычно менять не требуется. |
 
-**Если вы создаёте сервис через Blueprint из файла `render.yaml`, вручную добавьте `BOT_TOKEN` и `WA_ANDROID_APK_MATERIAL_JSON`.** Остальные обязательные значения Blueprint настраивает сам: подключает PostgreSQL, генерирует секреты и задаёт адрес sidecar.
+**Если вы создаёте сервис через Blueprint из файла `render.yaml`, вручную добавьте `BOT_TOKEN` и `WA_ANDROID_APK_MATERIAL_JSON`.** Для уже созданного сервиса откройте Render Dashboard → ваш сервис `wa-gateway` → Environment → Add Environment Variable, задайте ключ `WA_ANDROID_APK_MATERIAL_JSON`, вставьте полный JSON из шага ниже и нажмите Save Changes. После сохранения Render должен перезапустить сервис. Не вставляйте JSON в Telegram-бота, GitHub, коммиты или публичные логи. Остальные обязательные значения Blueprint настраивает сам: подключает PostgreSQL, генерирует секреты и задаёт адрес sidecar.
 
 Не публикуйте токены и секреты в репозитории, логах или открытых сообщениях.
 
