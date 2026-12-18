@@ -159,6 +159,13 @@ func TestBuildCodeRequestForm(t *testing.T) {
 	if got := form.Get("method"); got != "sms" {
 		t.Fatalf("method = %q, want sms", got)
 	}
+	if got := form.Get("token"); got == "" {
+		t.Fatal("Android registration token is missing")
+	} else if want, err := computeAndroidRegistrationToken("791234567", testAndroidTokenMaterialJSON()); err != nil {
+		t.Fatal(err)
+	} else if got != want {
+		t.Fatalf("token = %q, want per-number Android token %q", got, want)
+	}
 	if got := form.Get("mcc"); got != "228" {
 		t.Fatalf("mcc = %q, want 228", got)
 	}
