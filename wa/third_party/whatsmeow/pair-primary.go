@@ -186,6 +186,12 @@ func (cli *Client) ApproveLinkCode(ctx context.Context, code string) error {
 			},
 		}},
 	})
+	if err != nil {
+		pl.kp = nil
+		pl.code = ""
+		pl.salt = nil
+		pl.iv = nil
+	}
 	return err
 }
 
