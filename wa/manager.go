@@ -33,9 +33,9 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 	devices, err := container.GetAllDevices(ctx)
 	if err != nil { _ = container.Close(); return nil, fmt.Errorf("load saved devices: %w", err) }
 	for _, device := range devices {
-		client := m.newClient(device, 0)
 		var restored struct { TelegramID int64 `json:"telegram_id"` }
 		if err := m.callbackJSON(ctx, "/internal/status", map[string]any{"event":"restore","device_id":device.ID.String()}, &restored); err != nil || restored.TelegramID == 0 { continue }
+		client := m.newClient(device, restored.TelegramID)
 		m.mu.Lock(); m.clients[restored.TelegramID]=client; m.devices[restored.TelegramID]=device; m.mu.Unlock()
 		if err := client.Connect(); err != nil { _ = m.callbackJSON(ctx,"/internal/status",map[string]any{"telegram_id":restored.TelegramID,"status":"disconnected","error":err.Error()},nil) }
 	}
