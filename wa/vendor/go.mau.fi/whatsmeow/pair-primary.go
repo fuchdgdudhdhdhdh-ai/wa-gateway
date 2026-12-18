@@ -82,7 +82,7 @@ func (cli *Client) HandleLinkCodeRequest(ctx context.Context, node *waBinary.Nod
 	}
 
 	jid := ag.JID("jid")
-	if jid.User == "" || jid.Server != types.DefaultUserServer {
+	if jid.User == "" || jid.Server == "" {
 		return errors.New("некорректный JID основного устройства")
 	}
 	pl := &pendingLink{
