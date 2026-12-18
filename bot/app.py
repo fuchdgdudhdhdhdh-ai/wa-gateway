@@ -48,9 +48,10 @@ async def lifespan(app: FastAPI):
     telegram_bot = Bot(config.bot_token)
     dispatcher.include_router(router)
     set_dependencies(repository)
-    if config.webhook_url:
+    webhook_url = config.webhook_url or os.getenv("RENDER_EXTERNAL_URL", "")
+    if webhook_url:
         await telegram_bot.set_webhook(
-            config.webhook_url.rstrip("/") + "/telegram/webhook",
+            webhook_url.rstrip("/") + "/telegram/webhook",
             secret_token=config.webhook_secret or None,
         )
     sidecar_task = asyncio.create_task(start_sidecar())
