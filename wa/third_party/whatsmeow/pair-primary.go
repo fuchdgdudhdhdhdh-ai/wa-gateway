@@ -26,6 +26,7 @@ import (
 const linkCodeTTL = 160 * time.Second
 
 type pendingLink struct {
+	mu        sync.Mutex
 	jid       types.JID
 	ref       []byte
 	companion []byte
@@ -137,9 +138,16 @@ func (cli *Client) ApproveLinkCode(ctx context.Context, code string) error {
 	if err != nil {
 		return err
 	}
-	code = stripDashes(code)
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
+	code = strings.ToUpper(stripDashes(code))
 	if len(code) != 8 {
 		return fmt.Errorf("код должен содержать 8 символов, получено %d", len(code))
+	}
+	for _, char := range code {
+		if !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') {
+			return errors.New("код привязки должен содержать только латинские буквы и цифры")
+		}
 	}
 	if pl.kp != nil {
 		return errors.New("код привязки для этого запроса уже отправлен")
@@ -183,16 +191,20 @@ func (cli *Client) ApproveLinkCode(ctx context.Context, code string) error {
 
 // finishLinkCode вызывать из обработчика уведомлений со стадией companion_finish.
 func (cli *Client) finishLinkCode(ctx context.Context, node *waBinary.Node) error {
-	pl, err := currentPendingLink()
+	pl, err := currentPendingLink(cli)
 	if err != nil {
 		return err
 	}
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
 	if pl.kp == nil {
 		return errors.New("primary_hello ещё не отправлен")
 	}
 	defer func() {
 		pendingLinkLock.Lock()
-		delete(pendingLinks, cli)
+		if pendingLinks[cli] == pl {
+			delete(pendingLinks, cli)
+		}
 		pendingLinkLock.Unlock()
 	}()
 
