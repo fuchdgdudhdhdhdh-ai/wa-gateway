@@ -550,9 +550,8 @@ func (cli *Client) handleNotification(ctx context.Context, node *waBinary.Node) 
 			break
 		}
 		stage := linkNode.AttrGetter().OptionalString("stage")
-		pendingLinkLock.Lock()
-		hasPendingLink := pendingLinks[cli] != nil
-		pendingLinkLock.Unlock()
+		_, pendingErr := currentPendingLink(cli)
+		hasPendingLink := pendingErr == nil
 		switch {
 		case stage == "companion_hello" && !hasPendingLink && cli.IsLoggedIn():
 			go func() {
