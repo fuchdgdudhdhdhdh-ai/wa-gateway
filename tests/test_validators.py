@@ -1,0 +1,22 @@
+from bot.validators import validate_phone, validate_code, validate_link_code, validate_name
+
+def test_phone_validation(valid_phone):
+    assert validate_phone(valid_phone) == valid_phone
+    assert validate_phone("0123456789") is None
+    assert validate_phone("1234567") is None
+    assert validate_phone("1234567890123456") is None
+    assert validate_phone("+15551234567") is None
+
+def test_code_validation():
+    assert validate_code("123456")
+    assert not validate_code("12345")
+    assert not validate_code("12345a")
+
+def test_link_code_validation():
+    assert validate_link_code("ABCD-1234") == "ABCD1234"
+    assert validate_link_code("1234567") is None
+
+def test_name_validation():
+    assert validate_name("User") == "User"
+    assert validate_name("x") is None
+    assert validate_name("x" * 26) is None
