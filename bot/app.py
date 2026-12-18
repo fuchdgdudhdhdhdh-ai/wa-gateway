@@ -150,6 +150,12 @@ async def internal_status(request: Request, x_internal_secret: str | None = Head
         await repository.upsert_user(
             telegram_id, payload.get("phone", ""), device_id, payload.get("push_name", "User")
         )
+    elif telegram_id and payload.get("status") == "logged_out":
+        await repository.delete_user(telegram_id)
+        await telegram_bot.send_message(
+            telegram_id,
+            "WhatsApp-сессия была отключена. Чтобы подключить номер заново, отправь /start.",
+        )
     elif telegram_id and device_id:
         await repository.set_device_id(telegram_id, device_id)
     return {"ok": True}
