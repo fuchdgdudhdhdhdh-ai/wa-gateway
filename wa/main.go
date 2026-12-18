@@ -16,6 +16,31 @@ import (
 )
 
 type apiServer struct{ manager *Manager; secret string }
+
+func validASCIIDigits(value string, min, max int) bool {
+	if len(value) < min || len(value) > max {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validLinkCode(value string) bool {
+	if len(value) != 8 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		char := value[i]
+		if !(char >= 'A' && char <= 'Z') && !(char >= '0' && char <= '9') {
+			return false
+		}
+	}
+	return true
+}
 func writeJSON(w http.ResponseWriter,status int,value any){w.Header().Set("Content-Type","application/json");w.WriteHeader(status);_ = json.NewEncoder(w).Encode(value)}
 func decodeJSON(r *http.Request,dst any)error{dec:=json.NewDecoder(http.MaxBytesReader(nil,r.Body,1<<20));dec.DisallowUnknownFields();return dec.Decode(dst)}
 func(s *apiServer)authorize(next http.HandlerFunc)http.HandlerFunc{return func(w http.ResponseWriter,r *http.Request){if s.secret==""||r.Header.Get("X-Internal-Secret")!=s.secret{writeJSON(w,401,map[string]string{"error":"unauthorized"});return};next(w,r)}}
@@ -24,33 +49,35 @@ func(s *apiServer)routes()http.Handler{
 	mux.HandleFunc("GET /healthz",func(w http.ResponseWriter,r *http.Request){writeJSON(w,200,map[string]string{"status":"ok"})})
 	mux.HandleFunc("POST /api/request-code",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Phone string `json:"phone"`;Method string `json:"method"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID==0||in.Phone==""||(in.Method!="sms"&&in.Method!="voice"){writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||!validASCIIDigits(in.Phone,8,15)||strings.HasPrefix(in.Phone,"0")||(in.Method!="sms"&&in.Method!="voice"){writeJSON(w,400,map[string]string{"error":"invalid request"});return}
 		ctx,cancel:=context.WithTimeout(r.Context(),35*time.Second);defer cancel()
 		if err:=s.manager.RequestCode(ctx,in.TelegramID,in.Phone,in.Method);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return}
 		writeJSON(w,200,map[string]string{"status":"code_requested"})
 	}))
 	mux.HandleFunc("POST /api/register",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Phone string `json:"phone"`;Code string `json:"code"`;Name string `json:"name"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID==0||in.Phone==""||in.Code==""{writeJSON(w,400,map[string]string{"error":"invalid request"});return};if in.Name==""{in.Name="User"}
+		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||!validASCIIDigits(in.Phone,8,15)||strings.HasPrefix(in.Phone,"0")||!validASCIIDigits(in.Code,6,6){writeJSON(w,400,map[string]string{"error":"invalid request"});return};if in.Name==""{in.Name="User"}
 		ctx,cancel:=context.WithTimeout(r.Context(),80*time.Second);defer cancel();deviceID,err:=s.manager.Register(ctx,in.TelegramID,in.Phone,in.Code,in.Name)
 		if err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return};writeJSON(w,200,map[string]string{"status":"registered","device_id":deviceID})
 	}))
 	mux.HandleFunc("POST /api/set-name",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Name string `json:"name"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID==0||len([]rune(in.Name))<2||len([]rune(in.Name))>25{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||len([]rune(in.Name))<2||len([]rune(in.Name))>25{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
 		ctx,cancel:=context.WithTimeout(r.Context(),15*time.Second);defer cancel();if err:=s.manager.SetName(ctx,in.TelegramID,in.Name);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return};writeJSON(w,200,map[string]string{"status":"updated"})
 	}))
 	mux.HandleFunc("POST /api/approve-link",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Code string `json:"code"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID==0||len(strings.ReplaceAll(in.Code,"-",""))!=8{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		in.Code = strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(in.Code), "-", ""), " ", ""))
+		if !validLinkCode(in.Code) { writeJSON(w,400,map[string]string{"error":"invalid request"}); return }
 		ctx,cancel:=context.WithTimeout(r.Context(),20*time.Second);defer cancel();if err:=s.manager.ApproveLink(ctx,in.TelegramID,in.Code);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return};writeJSON(w,200,map[string]string{"status":"approval_sent"})
 	}))
 	mux.HandleFunc("POST /api/logout",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID==0{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
 		ctx,cancel:=context.WithTimeout(r.Context(),20*time.Second);defer cancel();if err:=s.manager.Logout(ctx,in.TelegramID);err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return};writeJSON(w,200,map[string]string{"status":"logged_out"})
 	}))
-	mux.HandleFunc("GET /api/status/{id}",s.authorize(func(w http.ResponseWriter,r *http.Request){id,err:=strconv.ParseInt(r.PathValue("id"),10,64);if err!=nil||id==0{writeJSON(w,400,map[string]string{"error":"invalid id"});return};writeJSON(w,200,s.manager.Status(id))}))
+	mux.HandleFunc("GET /api/status/{id}",s.authorize(func(w http.ResponseWriter,r *http.Request){id,err:=strconv.ParseInt(r.PathValue("id"),10,64);if err!=nil||id<=0{writeJSON(w,400,map[string]string{"error":"invalid id"});return};writeJSON(w,200,s.manager.Status(id))}))
 	return mux
 }
 func main(){
