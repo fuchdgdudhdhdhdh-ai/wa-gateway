@@ -197,7 +197,18 @@ async def receive_name(message: Message, state: FSMContext):
         await repo.upsert_user(message.from_user.id, phone, device_id, name)
         await repo.delete_pair_request(message.from_user.id)
     except WAClientError as exc:
-        await message.answer(f"Не удалось подключить WhatsApp: {human_error(str(exc))}")
+        error = str(exc)
+        friendly = human_error(error)
+        if "неверный код" in friendly.lower() or "код истёк" in friendly.lower():
+            await repo.delete_pair_request(message.from_user.id)
+            await state.update_data(code=None)
+            await state.set_state(Registration.method)
+            await message.answer(
+                f"{friendly}. Запроси новый код по SMS или звонком.",
+                reply_markup=method_keyboard(),
+            )
+            return
+        await message.answer(f"Не удалось подключить WhatsApp: {friendly}")
         return
     await state.clear()
     await message.answer("Готово. WhatsApp-сессия подключена.", reply_markup=link_keyboard())
