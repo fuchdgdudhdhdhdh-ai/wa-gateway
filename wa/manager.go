@@ -34,6 +34,7 @@ type Manager struct {
 	mu sync.RWMutex
 	clients map[int64]*whatsmeow.Client
 	devices map[int64]*store.Device
+	registered map[int64]bool
 	opMu sync.Mutex
 	userLocks map[int64]*sync.Mutex
 	callback string
@@ -74,6 +75,7 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 	m := &Manager{
 		container: container, ownerDB: ownerDB,
 		clients: map[int64]*whatsmeow.Client{}, devices: map[int64]*store.Device{},
+		registered: map[int64]bool{},
 		userLocks: map[int64]*sync.Mutex{}, callback: callback, secret: secret,
 		http: &http.Client{Timeout: 10 * time.Second}, ctx: ctx,
 	}
@@ -126,6 +128,7 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 		m.mu.Lock()
 		m.clients[restored.TelegramID] = client
 		m.devices[restored.TelegramID] = device
+		m.registered[restored.TelegramID] = true
 		m.mu.Unlock()
 		if connectErr := client.Connect(); connectErr != nil {
 			_ = m.callbackJSON(ctx, "/internal/status", map[string]any{
@@ -161,6 +164,7 @@ func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.C
 			m.mu.Lock()
 			delete(m.clients, telegramID)
 			delete(m.devices, telegramID)
+			delete(m.registered, telegramID)
 			m.mu.Unlock()
 			_ = m.callbackJSON(m.ctx, "/internal/status", map[string]any{"telegram_id": telegramID, "status": "logged_out"}, nil)
 		}
@@ -359,6 +363,9 @@ func (m *Manager) Register(ctx context.Context, id int64, rawPhone, code, name s
 	if err = device.Save(ctx); err != nil {
 		return "", fmt.Errorf("WhatsApp registration succeeded but device persistence failed: %w", err)
 	}
+	m.mu.Lock()
+	m.registered[id] = true
+	m.mu.Unlock()
 	callbackCtx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
 	defer cancel()
 	callbackErr := m.callbackJSONRetry(callbackCtx, "/internal/status", map[string]any{
@@ -428,6 +435,7 @@ func (m *Manager) Logout(ctx context.Context, id int64) error {
 	m.mu.Lock()
 	delete(m.clients, id)
 	delete(m.devices, id)
+	delete(m.registered, id)
 	m.mu.Unlock()
 	return nil
 }
@@ -448,7 +456,11 @@ func (m *Manager) Status(id int64) map[string]any {
 			status = "connected"
 		}
 	}
-	out:=map[string]any{"telegram_id":id,"status":status};if device!=nil&&device.ID!=nil{out["device_id"]=device.ID.String()};return out
+	out := map[string]any{"telegram_id": id, "status": status}
+	if m.registered[id] && device != nil && device.ID != nil {
+		out["device_id"] = device.ID.String()
+	}
+	return out
 }
 func (m *Manager) Close() error {
 	m.mu.Lock()
@@ -458,6 +470,7 @@ func (m *Manager) Close() error {
 	}
 	m.clients = map[int64]*whatsmeow.Client{}
 	m.devices = map[int64]*store.Device{}
+	m.registered = map[int64]bool{}
 	m.mu.Unlock()
 
 	// Disconnect outside the manager mutex: client shutdown can emit events,
