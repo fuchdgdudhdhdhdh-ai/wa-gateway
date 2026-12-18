@@ -43,6 +43,10 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 	devices, err := container.GetAllDevices(ctx)
 	if err != nil { _ = container.Close(); return nil, fmt.Errorf("load saved devices: %w", err) }
 	for _, device := range devices {
+		if device == nil || device.ID == nil {
+			log.Printf("skip WhatsApp device without a JID during restore")
+			continue
+		}
 		var restored struct { TelegramID int64 `json:"telegram_id"` }
 		if err := m.callbackJSONRetry(ctx, "/internal/status", map[string]any{"event":"restore", "device_id": device.ID.String()}, &restored); err != nil || restored.TelegramID == 0 {
 			continue
@@ -308,7 +312,23 @@ func (m *Manager) Status(id int64)map[string]any{
 	}
 	out:=map[string]any{"telegram_id":id,"status":status};if device!=nil&&device.ID!=nil{out["device_id"]=device.ID.String()};return out
 }
-func (m *Manager) Close()error{
-	m.mu.Lock();for _,client:=range m.clients{client.Disconnect()};m.clients=map[int64]*whatsmeow.Client{};m.devices=map[int64]*store.Device{};m.mu.Unlock()
-	if m.container!=nil{return m.container.Close()};return nil
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	clients := make([]*whatsmeow.Client, 0, len(m.clients))
+	for _, client := range m.clients {
+		clients = append(clients, client)
+	}
+	m.clients = map[int64]*whatsmeow.Client{}
+	m.devices = map[int64]*store.Device{}
+	m.mu.Unlock()
+
+	// Disconnect outside the manager mutex: client shutdown can emit events,
+	// and event handlers may need the same mutex to clean up their map entries.
+	for _, client := range clients {
+		client.Disconnect()
+	}
+	if m.container != nil {
+		return m.container.Close()
+	}
+	return nil
 }
