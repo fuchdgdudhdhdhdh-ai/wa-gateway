@@ -32,6 +32,7 @@ class Repository:
             expected = {
                 "users": {"telegram_id", "phone", "jid", "push_name", "device_id", "created_at"},
                 "pair_requests": {"telegram_id", "phone", "attempts", "issued_at", "expires_at"},
+                "wa_gateway_device_owners": {"telegram_id", "device_id", "phone", "push_name", "updated_at"},
             }
             for table, columns in expected.items():
                 rows = await conn.fetch(
@@ -64,9 +65,14 @@ class Repository:
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE users SET jid=$2,device_id=$2 WHERE telegram_id=$1", telegram_id, device_id)
 
-    async def find_telegram_by_device(self, device_id: str) -> int | None:
+    async def get_user_by_device(self, device_id: str) -> dict[str, Any] | None:
         async with self.pool.acquire() as conn:
-            return await conn.fetchval("SELECT telegram_id FROM users WHERE device_id=$1", device_id)
+            row = await conn.fetchrow("SELECT * FROM users WHERE device_id=$1 OR jid=$1 ORDER BY CASE WHEN device_id=$1 THEN 1 ELSE 0 END DESC LIMIT 1", device_id)
+            return dict(row) if row else None
+
+    async def find_telegram_by_device(self, device_id: str) -> int | None:
+        user = await self.get_user_by_device(device_id)
+        return user["telegram_id"] if user else None
 
     async def delete_user(self, telegram_id: int):
         async with self.pool.acquire() as conn:

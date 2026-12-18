@@ -26,6 +26,17 @@ def test_postgres_migrations_and_repository_roundtrip():
             assert user["device_id"] == device_id
             assert user["push_name"] == "Integration"
             assert await repository.find_telegram_by_device(device_id) == telegram_id
+            restored = await repository.get_user_by_device(device_id)
+            assert restored is not None
+            assert restored["phone"] == "15551234567"
+            assert restored["push_name"] == "Integration"
+
+            # Older deployments may have only the legacy jid column populated.
+            async with repository.pool.acquire() as conn:
+                await conn.execute("UPDATE users SET device_id=NULL WHERE telegram_id=$1", telegram_id)
+            legacy = await repository.get_user_by_device(device_id)
+            assert legacy is not None
+            assert legacy["telegram_id"] == telegram_id
 
             await repository.set_device_id(telegram_id, "15557654321@s.whatsapp.net")
             assert await repository.find_telegram_by_device("15557654321@s.whatsapp.net") == telegram_id
