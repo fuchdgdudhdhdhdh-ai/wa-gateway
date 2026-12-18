@@ -27,7 +27,10 @@ jobs:
         run: |
           set -euo pipefail
           cd wa
-          GOPROXY=direct GOSUMDB=off GOPRIVATE=go.mau.fi/* GOFLAGS=-mod=mod go mod vendor
+          export GOPROXY=direct GOSUMDB=off GOPRIVATE=go.mau.fi/* GOFLAGS=-mod=mod
+          go build ./...
+          go vet ./...
+          go mod vendor
 
       - name: Commit and push
         shell: bash
