@@ -259,8 +259,14 @@ async def internal_status(request: Request, x_internal_secret: str | None = Head
         device_id = payload.get("device_id")
         if not isinstance(device_id, str) or not device_id.strip():
             raise HTTPException(status_code=400, detail="device_id is required")
-        telegram_id = await repository.find_telegram_by_device(device_id)
-        return {"telegram_id": telegram_id or 0}
+        user = await repository.get_user_by_device(device_id)
+        if not user:
+            return {"telegram_id": 0}
+        return {
+            "telegram_id": user["telegram_id"],
+            "phone": user["phone"],
+            "push_name": user.get("push_name") or "User",
+        }
 
     telegram_id = parse_int(payload.get("telegram_id") or 0, "telegram_id")
     device_id = payload.get("device_id")
