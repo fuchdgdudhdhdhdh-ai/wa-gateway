@@ -92,7 +92,9 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 		}
 		deviceID := device.ID.String()
 		var restored struct {
-			TelegramID int64 `json:"telegram_id"`
+			TelegramID int64  `json:"telegram_id"`
+			Phone      string `json:"phone"`
+			PushName   string `json:"push_name"`
 		}
 		restoreErr := m.callbackJSONRetry(ctx, "/internal/status", map[string]any{
 			"event": "restore", "device_id": deviceID,
@@ -123,6 +125,14 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 		}
 		if restored.TelegramID <= 0 {
 			continue
+		}
+		if restored.Phone != "" {
+			if restored.PushName == "" {
+				restored.PushName = "User"
+			}
+			if err := m.saveDeviceOwner(ctx, restored.TelegramID, deviceID, restored.Phone, restored.PushName); err != nil {
+				log.Printf("backfill durable owner for Telegram user %d: %v", restored.TelegramID, err)
+			}
 		}
 		client := m.newClient(device, restored.TelegramID)
 		m.mu.Lock()
