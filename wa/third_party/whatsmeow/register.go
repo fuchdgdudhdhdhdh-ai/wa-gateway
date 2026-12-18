@@ -378,6 +378,28 @@ func (cli *Client) RequestCode(ctx context.Context, opts RegisterOptions) error 
 	return err
 }
 
+func (cli *Client) Register(ctx context.Context, opts RegisterOptions, code string) error {
+	form := url.Values{}
+	form.Set("cc", opts.CC)
+	form.Set("phone", opts.Phone)
+	form.Set("code", code)
+	form.Set("client_type", "android")
+	form.Set("vname", orDefault(opts.VName, "User"))
+	form.Set("id", base64.StdEncoding.EncodeToString(cli.Store.IdentityKey.Pub[:]))
+	form.Set("skey", base64.StdEncoding.EncodeToString(cli.Store.SignedPreKey.Pub[:]))
+	form.Set("sig", base64.StdEncoding.EncodeToString(cli.Store.SignedPreKey.Signature[:]))
+
+	if _, err := cli.regPost(ctx, "/register", form); err != nil {
+		return err
+	}
+
+	jid := types.NewJID(opts.Phone, types.DefaultUserServer)
+	cli.Store.ID = &jid
+	cli.Store.Platform = "android"
+	cli.Store.PushName = opts.VName
+	return cli.Connect()
+}
+
 func orDefault(v, def string) string {
 	if v == "" {
 		return def
