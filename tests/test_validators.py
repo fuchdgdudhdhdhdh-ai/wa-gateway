@@ -38,3 +38,15 @@ def test_human_error_includes_whatsapp_retry_after():
 
     message = human_error("temporarily_unavailable (retry_after=3600)")
     assert "через 1 ч." in message
+
+
+def test_name_rejects_control_characters():
+    assert validate_name("Alice")
+    assert validate_name("bad\\nname") is None
+
+
+def test_validators_reject_non_string_inputs():
+    assert validate_phone(None) is None
+    assert not validate_code(None)
+    assert validate_link_code(None) is None
+    assert validate_name(None) is None
