@@ -41,7 +41,9 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 	if err != nil { _ = container.Close(); return nil, fmt.Errorf("load saved devices: %w", err) }
 	for _, device := range devices {
 		var restored struct { TelegramID int64 `json:"telegram_id"` }
-		if err := m.callbackJSON(ctx, "/internal/status", map[string]any{"event":"restore","device_id":device.ID.String()}, &restored); err != nil || restored.TelegramID == 0 { continue }
+		if err := m.callbackJSONRetry(ctx, "/internal/status", map[string]any{"event":"restore", "device_id": device.ID.String()}, &restored); err != nil || restored.TelegramID == 0 {
+			continue
+		}
 		client := m.newClient(device, restored.TelegramID)
 		m.mu.Lock(); m.clients[restored.TelegramID]=client; m.devices[restored.TelegramID]=device; m.mu.Unlock()
 		if err := client.Connect(); err != nil { _ = m.callbackJSON(ctx,"/internal/status",map[string]any{"telegram_id":restored.TelegramID,"status":"disconnected","error":err.Error()},nil) }
@@ -76,6 +78,21 @@ func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.C
 		}
 	})
 	return client
+}
+
+func (m *Manager) callbackJSONRetry(ctx context.Context, path string, payload any, out any) error {
+	var err error
+	for attempt := 0; attempt < 20; attempt++ {
+		if err = m.callbackJSON(ctx, path, payload, out); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("callback %s did not become available: %w", path, err)
 }
 
 func (m *Manager) callbackJSON(ctx context.Context,path string,payload any,out any) error {
