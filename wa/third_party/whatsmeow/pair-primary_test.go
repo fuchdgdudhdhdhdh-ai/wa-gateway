@@ -147,3 +147,25 @@ func TestDecryptLinkEphemeralPublicKeyUsesSenderSaltAndIV(t *testing.T) {
 	}
 }
 
+func TestClearPendingLinkOnlyClearsTargetClient(t *testing.T) {
+	first := &Client{}
+	second := &Client{}
+	pendingLinkLock.Lock()
+	pendingLinks[first] = &pendingLink{expires: time.Now().Add(time.Minute)}
+	pendingLinks[second] = &pendingLink{expires: time.Now().Add(time.Minute)}
+	pendingLinkLock.Unlock()
+
+	first.ClearPendingLink()
+
+	pendingLinkLock.Lock()
+	_, firstExists := pendingLinks[first]
+	_, secondExists := pendingLinks[second]
+	delete(pendingLinks, second)
+	pendingLinkLock.Unlock()
+	if firstExists {
+		t.Fatal("target client's pending link was not cleared")
+	}
+	if !secondExists {
+		t.Fatal("clearing one client removed another client's pending link")
+	}
+}
