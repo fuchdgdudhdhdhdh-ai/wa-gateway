@@ -201,7 +201,10 @@ async def receive_other_text(message: Message):
             link_waiting.discard(user_id)
             await message.answer("Запрос на привязку отправлен. Ожидаю подтверждения WhatsApp Web.")
         except WAClientError as exc:
-            await message.answer(human_error(str(exc)))
+            error = str(exc)
+            if "срок действия" in error.lower() or "нет ожидающего" in error.lower() or "no pending" in error.lower():
+                link_waiting.discard(user_id)
+            await message.answer(human_error(error))
         return
     await message.answer("Используй /start, /status, /link или /logout.")
 
