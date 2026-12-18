@@ -63,7 +63,7 @@ var countryCodes = []string{
 	"590", "591", "592", "593", "594", "595", "596", "597", "598", "599",
 	"670", "672", "673", "674", "675", "676", "677", "678", "679", "680",
 	"681", "682", "683", "685", "686", "687", "688", "689", "690", "691", "692",
-	"800", "808", "850", "852", "853", "855", "856", "870", "878", "881", "882", "883", "888",
+	"800", "808", "850", "852", "853", "855", "856", "870", "878", "880", "881", "882", "883", "886", "888", "979",
 	"960", "961", "962", "963", "964", "965", "966", "967", "968",
 	"970", "971", "972", "973", "974", "975", "976", "977",
 	"992", "993", "994", "995", "996", "998",
@@ -88,11 +88,11 @@ func SplitPhone(raw string) (cc, phone string, err error) {
 		return "", "", fmt.Errorf("некорректная длина номера: %d", len(digits))
 	}
 	for _, c := range countryCodes {
-		if strings.HasPrefix(digits, c) && len(digits) > len(c)+5 {
+		if strings.HasPrefix(digits, c) && len(digits) >= len(c)+4 {
 			return c, digits[len(c):], nil
 		}
 	}
-	return digits[:1], digits[1:], nil
+	return "", "", fmt.Errorf("неизвестный код страны в номере")
 }
 
 func (cli *Client) regPost(ctx context.Context, path string, form url.Values) (*regResponse, error) {
