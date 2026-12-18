@@ -52,14 +52,55 @@ func TestLinkCodeIQConstruction(t *testing.T) {
 }
 
 func TestFinishLinkCodeRejectsInvalidRef(t *testing.T) {
+	client := &Client{}
 	pendingLinkLock.Lock()
-	pendingLinkCur = &pendingLink{ref: []byte("expected"), kp: keys.NewKeyPair(), expires: time.Now().Add(time.Minute)}
+	pendingLinks[client] = &pendingLink{ref: []byte("expected"), kp: keys.NewKeyPair(), expires: time.Now().Add(time.Minute)}
 	pendingLinkLock.Unlock()
-	defer func() { pendingLinkLock.Lock(); pendingLinkCur = nil; pendingLinkLock.Unlock() }()
+	defer func() { pendingLinkLock.Lock(); delete(pendingLinks, client); pendingLinkLock.Unlock() }()
 
 	node := &waBinary.Node{Tag: "notification", Content: []waBinary.Node{{Tag: "link_code_pairing_ref", Content: []byte("wrong")}}}
-	err := (&Client{}).finishLinkCode(context.Background(), node)
+	err := client.finishLinkCode(context.Background(), node)
 	if err == nil { t.Fatal("expected invalid ref error") }
+}
+
+func TestPendingLinksAreIsolatedPerClient(t *testing.T) {
+	first := &Client{}
+	second := &Client{}
+	pendingLinkLock.Lock()
+	pendingLinks[first] = &pendingLink{code: "FIRST123", expires: time.Now().Add(time.Minute)}
+	pendingLinks[second] = &pendingLink{code: "SECOND1", expires: time.Now().Add(time.Minute)}
+	pendingLinkLock.Unlock()
+	defer func() {
+		pendingLinkLock.Lock()
+		delete(pendingLinks, first)
+		delete(pendingLinks, second)
+		pendingLinkLock.Unlock()
+	}()
+
+	firstPending, err := currentPendingLink(first)
+	if err != nil { t.Fatal(err) }
+	secondPending, err := currentPendingLink(second)
+	if err != nil { t.Fatal(err) }
+	if firstPending.code != "FIRST123" || secondPending.code != "SECOND1" {
+		t.Fatalf("pending link state crossed clients: first=%q second=%q", firstPending.code, secondPending.code)
+	}
+}
+
+func TestExpiredPendingLinkIsRemovedPerClient(t *testing.T) {
+	client := &Client{}
+	pendingLinkLock.Lock()
+	pendingLinks[client] = &pendingLink{expires: time.Now().Add(-time.Second)}
+	pendingLinkLock.Unlock()
+
+	if _, err := currentPendingLink(client); err == nil {
+		t.Fatal("expected expired pending link error")
+	}
+	pendingLinkLock.Lock()
+	_, exists := pendingLinks[client]
+	pendingLinkLock.Unlock()
+	if exists {
+		t.Fatal("expired pending link was not removed")
+	}
 }
 
 func TestRepeatedSameLinkCodeNormalization(t *testing.T) {
