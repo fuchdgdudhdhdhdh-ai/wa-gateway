@@ -22,6 +22,7 @@ def test_link_code_validation():
 def test_name_validation():
     assert validate_name("User") == "User"
     assert validate_name("x") is None
+    assert validate_name("123456") is None
     assert validate_name("x" * 26) is None
 
 
