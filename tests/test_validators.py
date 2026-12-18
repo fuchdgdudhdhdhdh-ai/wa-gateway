@@ -23,3 +23,18 @@ def test_name_validation():
     assert validate_name("User") == "User"
     assert validate_name("x") is None
     assert validate_name("x" * 26) is None
+
+
+def test_human_error_for_temporary_whatsapp_unavailability():
+    from bot.handlers import human_error
+
+    message = human_error("отказ сервера: temporarily_unavailable")
+    assert "WhatsApp временно не принимает запросы" in message
+    assert "Звонок" in message
+
+
+def test_human_error_includes_whatsapp_retry_after():
+    from bot.handlers import human_error
+
+    message = human_error("temporarily_unavailable (retry_after=3600)")
+    assert "через 1 ч." in message
