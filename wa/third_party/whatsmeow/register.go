@@ -87,6 +87,9 @@ func SplitPhone(raw string) (cc, phone string, err error) {
 	if len(digits) < 8 || len(digits) > 15 {
 		return "", "", fmt.Errorf("некорректная длина номера: %d", len(digits))
 	}
+	if strings.HasPrefix(digits, "0") {
+		return "", "", fmt.Errorf("номер не должен начинаться с 0")
+	}
 	for _, c := range countryCodes {
 		if strings.HasPrefix(digits, c) && len(digits) >= len(c)+4 {
 			return c, digits[len(c):], nil
