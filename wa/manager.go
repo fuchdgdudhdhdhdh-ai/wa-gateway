@@ -466,6 +466,13 @@ func (m *Manager) Status(id int64) map[string]any {
 	out := map[string]any{"telegram_id": id, "status": status}
 	if deviceID != "" {
 		out["device_id"] = deviceID
+		ownerCtx, cancel := context.WithTimeout(m.ctx, 2*time.Second)
+		owner, err := m.deviceOwnerByID(ownerCtx, deviceID)
+		cancel()
+		if err == nil && owner != nil {
+			out["phone"] = owner.Phone
+			out["push_name"] = owner.PushName
+		}
 	}
 	return out
 }
