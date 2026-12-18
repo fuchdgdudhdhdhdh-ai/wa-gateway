@@ -9,11 +9,13 @@ import (
 	"sync"
 	"time"
 
+	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 )
 
 type Manager struct {
@@ -96,25 +98,52 @@ func (m *Manager) RequestCode(ctx context.Context,id int64,rawPhone,method strin
 	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return err}
 	return client.RequestCode(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,Method:method,VName:"User"})
 }
-func ensurePrimaryAccountIdentity(device *store.Device) {
-	if device == nil || device.Account != nil {
-		return
+func ensurePrimaryAccountIdentity(device *store.Device) error {
+	if device == nil || device.IdentityKey == nil || device.IdentityKey.Pub == nil || device.IdentityKey.Priv == nil {
+		return fmt.Errorf("device identity key is unavailable")
 	}
+	if device.Account != nil {
+		return nil
+	}
+
+	// A newly registered primary device is its own account-signing identity.
+	// Create the same ADV signatures used by the companion-pairing protocol;
+	// never persist placeholder all-zero signatures.
+	details, err := proto.Marshal(&waAdv.ADVDeviceIdentity{})
+	if err != nil {
+		return fmt.Errorf("marshal primary ADV identity: %w", err)
+	}
+	accountKey := append([]byte(nil), device.IdentityKey.Pub[:]...)
+	privateKey := ecc.NewDjbECPrivateKey(*device.IdentityKey.Priv)
+
+	accountMessage := append(append([]byte{}, whatsmeow.AdvAccountSignaturePrefix...), details...)
+	accountSignature := ecc.CalculateSignature(privateKey, accountMessage)
+
+	deviceMessage := append(append([]byte{}, whatsmeow.AdvDeviceSignaturePrefix...), details...)
+	deviceMessage = append(deviceMessage, device.IdentityKey.Pub[:]...)
+	deviceMessage = append(deviceMessage, accountKey...)
+	deviceSignature := ecc.CalculateSignature(privateKey, deviceMessage)
+
 	device.Account = &waAdv.ADVSignedDeviceIdentity{
-		Details:             []byte{},
-		AccountSignatureKey: append([]byte(nil), device.IdentityKey.Pub[:]...),
-		AccountSignature:    make([]byte, 64),
-		DeviceSignature:     make([]byte, 64),
+		Details:             details,
+		AccountSignatureKey: accountKey,
+		AccountSignature:    accountSignature[:],
+		DeviceSignature:     deviceSignature[:],
 	}
+	return nil
 }
 
 func (m *Manager) Register(ctx context.Context,id int64,rawPhone,code,name string)(string,error){
 	client,device,err:=m.clientFor(id); if err!=nil{return "",err}
 	cc,phone,err:=whatsmeow.SplitPhone(rawPhone); if err!=nil{return "",err}
 	if err=client.Register(ctx,whatsmeow.RegisterOptions{CC:cc,Phone:phone,VName:name},code);err!=nil{return "",err}
-	device.PushName=name
-	ensurePrimaryAccountIdentity(device)
-	if err=device.Save(ctx);err!=nil{return "",err}
+	device.PushName = name
+	if err = ensurePrimaryAccountIdentity(device); err != nil {
+		return "", err
+	}
+	if err = device.Save(ctx); err != nil {
+		return "", err
+	}
 	deviceID:=""; if device.ID!=nil{deviceID=device.ID.String()}
 	_ = m.callbackJSON(ctx,"/internal/status",map[string]any{"event":"registered","telegram_id":id,"status":"registered","device_id":deviceID,"phone":rawPhone,"push_name":name},nil)
 	return deviceID,nil
