@@ -18,11 +18,11 @@ import (
 const registrationBaseURL = "https://v.whatsapp.net/v2"
 
 var (
-	ErrPhoneOccupied = errors.New("номер уже используется")
-	ErrInvalidCode   = errors.New("неверный код")
-	ErrCodeExpired   = errors.New("код истёк")
-	ErrAttestation   = errors.New("требуется attestation-токен")
-	ErrTemporarilyUnavailable = errors.New("temporarily_unavailable")
+	ErrPhoneOccupied            = errors.New("номер уже используется")
+	ErrInvalidCode              = errors.New("неверный код")
+	ErrCodeExpired               = errors.New("код истёк")
+	ErrAttestation               = errors.New("требуется attestation-токен")
+	ErrTemporarilyUnavailable    = errors.New("temporarily_unavailable")
 )
 
 // AttestationToken можно заполнить снаружи, если сервер его требует.
@@ -40,6 +40,7 @@ type RegisterOptions struct {
 type regResponse struct {
 	Status   string `json:"status"`
 	Reason   string `json:"reason"`
+	Param    string `json:"param"`
 	RetrySec int    `json:"retry_after"`
 	Routing  struct {
 		CRSC string `json:"crsc"`
@@ -125,8 +126,11 @@ func (cli *Client) regPost(ctx context.Context, path string, form url.Values) (*
 	case "ok":
 		return &out, nil
 	case "fail":
-		log.Printf("WhatsApp registration %s failed: reason=%q retry_after=%d", path, out.Reason, out.RetrySec)
+		log.Printf("WhatsApp registration %s failed: reason=%q param=%q retry_after=%d", path, out.Reason, out.Param, out.RetrySec)
 		err := mapRegReason(out.Reason)
+		if out.Param != "" {
+			err = fmt.Errorf("%w (param=%s)", err, out.Param)
+		}
 		if out.RetrySec > 0 {
 			err = fmt.Errorf("%w (retry_after=%d)", err, out.RetrySec)
 		}
@@ -154,20 +158,25 @@ func mapRegReason(reason string) error {
 	}
 }
 
-func (cli *Client) RequestCode(ctx context.Context, opts RegisterOptions) error {
+func buildCodeRequestForm(opts RegisterOptions, identity []byte, attestation string) url.Values {
 	form := url.Values{}
 	form.Set("cc", opts.CC)
-	form.Set("phone", opts.Phone)
+	// WhatsApp names the national-number field "in", not "phone".
+	form.Set("in", opts.Phone)
+	form.Set("id", base64.StdEncoding.EncodeToString(identity))
+	form.Set("lg", "en")
+	form.Set("lc", "ZZ")
 	form.Set("method", opts.Method)
-	form.Set("mcc", orDefault(opts.MCC, "000"))
-	form.Set("mnc", orDefault(opts.MNC, "000"))
 	form.Set("sim_mcc", orDefault(opts.MCC, "000"))
 	form.Set("sim_mnc", orDefault(opts.MNC, "000"))
-	form.Set("client_type", "android")
-	form.Set("push_name", orDefault(opts.VName, "User"))
-	if AttestationToken != "" {
-		form.Set("attestation", AttestationToken)
+	if attestation != "" {
+		form.Set("attestation", attestation)
 	}
+	return form
+}
+
+func (cli *Client) RequestCode(ctx context.Context, opts RegisterOptions) error {
+	form := buildCodeRequestForm(opts, cli.Store.IdentityKey.Pub[:], AttestationToken)
 	_, err := cli.regPost(ctx, "/code", form)
 	return err
 }

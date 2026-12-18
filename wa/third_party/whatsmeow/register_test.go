@@ -1,6 +1,7 @@
 package whatsmeow
 
 import (
+	"encoding/base64"
 	"errors"
 	"testing"
 )
@@ -56,9 +57,44 @@ func TestSplitPhoneRejectsLeadingZero(t *testing.T) {
 	}
 }
 
-
 func TestMapRegReasonTemporarilyUnavailable(t *testing.T) {
-    if err := mapRegReason("temporarily_unavailable"); !errors.Is(err, ErrTemporarilyUnavailable) {
-        t.Fatalf("mapRegReason returned %v, want ErrTemporarilyUnavailable", err)
-    }
+	if err := mapRegReason("temporarily_unavailable"); !errors.Is(err, ErrTemporarilyUnavailable) {
+		t.Fatalf("mapRegReason returned %v, want ErrTemporarilyUnavailable", err)
+	}
+}
+
+func TestBuildCodeRequestForm(t *testing.T) {
+	identity := []byte{1, 2, 3, 4}
+	form := buildCodeRequestForm(RegisterOptions{
+		CC: "41", Phone: "791234567", Method: "sms", MCC: "228", MNC: "01",
+	}, identity, "")
+
+	if got := form.Get("in"); got != "791234567" {
+		t.Fatalf("in = %q, want national number", got)
+	}
+	if got := form.Get("phone"); got != "" {
+		t.Fatalf("legacy field phone unexpectedly set to %q", got)
+	}
+	if got := form.Get("id"); got != base64.StdEncoding.EncodeToString(identity) {
+		t.Fatalf("id = %q, want base64 device identity", got)
+	}
+	if got := form.Get("method"); got != "sms" {
+		t.Fatalf("method = %q, want sms", got)
+	}
+	if got := form.Get("sim_mcc"); got != "228" {
+		t.Fatalf("sim_mcc = %q, want 228", got)
+	}
+	if got := form.Get("attestation"); got != "" {
+		t.Fatalf("attestation should be absent, got %q", got)
+	}
+}
+
+func TestBuildCodeRequestFormIncludesAttestation(t *testing.T) {
+	form := buildCodeRequestForm(RegisterOptions{
+		CC: "41", Phone: "791234567", Method: "voice",
+	}, []byte{1}, "test-attestation")
+
+	if got := form.Get("attestation"); got != "test-attestation" {
+		t.Fatalf("attestation = %q, want configured token", got)
+	}
 }
