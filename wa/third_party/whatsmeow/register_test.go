@@ -1,6 +1,9 @@
 package whatsmeow
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestSplitPhoneCountryCallingCodes(t *testing.T) {
 	tests := []struct {
@@ -51,4 +54,11 @@ func TestSplitPhoneRejectsLeadingZero(t *testing.T) {
 	if _, _, err := SplitPhone("0123456789"); err == nil {
 		t.Fatal("SplitPhone should reject numbers beginning with zero")
 	}
+}
+
+
+func TestMapRegReasonTemporarilyUnavailable(t *testing.T) {
+    if err := mapRegReason("temporarily_unavailable"); !errors.Is(err, ErrTemporarilyUnavailable) {
+        t.Fatalf("mapRegReason returned %v, want ErrTemporarilyUnavailable", err)
+    }
 }
