@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"testing"
@@ -151,5 +152,58 @@ func TestPostgresSQLStorePrimaryDevicePersistence(t *testing.T) {
 		len(stored.Account.AccountSignature) != 64 ||
 		len(stored.Account.DeviceSignature) != 64 {
 		t.Fatal("stored primary ADV account identity is incomplete")
+	}
+}
+
+
+func TestDurableDeviceOwnerMapping(t *testing.T) {
+	databaseURL := os.Getenv("WA_GATEWAY_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("WA_GATEWAY_TEST_DATABASE_URL is not configured")
+	}
+	db, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS wa_gateway_device_owners (
+		telegram_id BIGINT PRIMARY KEY,
+		device_id TEXT NOT NULL UNIQUE,
+		phone TEXT NOT NULL,
+		push_name TEXT NOT NULL DEFAULT 'User',
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manager := &Manager{ownerDB: db}
+	telegramID := time.Now().UnixNano()
+	deviceID := fmt.Sprintf("owner-test-%d@s.whatsapp.net", telegramID)
+	if err = manager.saveDeviceOwner(ctx, telegramID, deviceID, "15551234567", "Before"); err != nil {
+		t.Fatalf("save device owner: %v", err)
+	}
+	owner, err := manager.deviceOwnerByID(ctx, deviceID)
+	if err != nil {
+		t.Fatalf("load device owner: %v", err)
+	}
+	if owner == nil || owner.TelegramID != telegramID || owner.Phone != "15551234567" || owner.PushName != "Before" {
+		t.Fatalf("unexpected owner record: %#v", owner)
+	}
+	if err = manager.updateDeviceOwnerName(ctx, telegramID, "After"); err != nil {
+		t.Fatalf("update device owner: %v", err)
+	}
+	owner, err = manager.deviceOwnerByID(ctx, deviceID)
+	if err != nil || owner == nil || owner.PushName != "After" {
+		t.Fatalf("updated owner record = %#v, err=%v", owner, err)
+	}
+	if err = manager.deleteDeviceOwner(ctx, telegramID); err != nil {
+		t.Fatalf("delete device owner: %v", err)
+	}
+	owner, err = manager.deviceOwnerByID(ctx, deviceID)
+	if err != nil || owner != nil {
+		t.Fatalf("owner should be deleted: owner=%#v err=%v", owner, err)
 	}
 }
