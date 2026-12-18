@@ -203,11 +203,11 @@ async def receive_other_text(message: Message):
 
 def human_error(error: str) -> str:
     value = error.lower()
-    if "phone" in value and ("occupied" in value or "used" in value):
+    if "номер уже используется" in value or ("phone" in value and ("occupied" in value or "used" in value)):
         return "номер занят"
     if "invalid" in value or "incorrect" in value:
         return "неверный код"
-    if "expired" in value or "too recent" in value:
+    if "код истёк" in value or "expired" in value or "too recent" in value:
         return "код истёк, запроси новый"
     if "attest" in value:
         return "сервер требует attestation, попробуй позже"
