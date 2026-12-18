@@ -25,14 +25,33 @@
 
 | Переменная | Когда нужна |
 |---|---|
-| `WA_ATTESTATION_TOKEN` | Необязательный токен WhatsApp attestation. Если WhatsApp потребует его, укажите полученное значение. При наличии он добавляется к запросу SMS/voice-кода. |
+| `WA_ANDROID_APK_MATERIAL_JSON` | Обязательный материал для Android registration token. Это JSON, полученный из официального APK WhatsApp; его содержимое нужно хранить только в закрытой переменной окружения Render. Без него WhatsApp отвечает `missing_param token`. |\n| `WA_ATTESTATION_TOKEN` | Отдельный необязательный токен WhatsApp attestation. Он не заменяет `WA_ANDROID_APK_MATERIAL_JSON`. |
 | `WEBHOOK_URL` | Необязательный публичный URL webhook. Обычно не задавайте: приложение автоматически использует `RENDER_EXTERNAL_URL`. Укажите только если нужно переопределить автоматически определённый адрес. |
 | `PORT` | Порт HTTP-сервера. Render задаёт его автоматически; вручную на Render не устанавливайте. Локальное значение по умолчанию — `8000`. |
 | `WA_SIDECAR_PORT` | Порт Go sidecar. В текущей конфигурации используется `8765`; обычно менять не требуется. |
 
-**Если вы создаёте сервис через Blueprint из файла `render.yaml`, вручную добавьте только `BOT_TOKEN`.** Остальные обязательные значения Blueprint настраивает сам: подключает PostgreSQL, генерирует секреты и задаёт адрес sidecar.
+**Если вы создаёте сервис через Blueprint из файла `render.yaml`, вручную добавьте `BOT_TOKEN` и `WA_ANDROID_APK_MATERIAL_JSON`.** Остальные обязательные значения Blueprint настраивает сам: подключает PostgreSQL, генерирует секреты и задаёт адрес sidecar.
 
 Не публикуйте токены и секреты в репозитории, логах или открытых сообщениях.
+
+## Android registration token
+
+Для запроса SMS/voice-кода Android-клиент должен передавать поле `token`. Оно вычисляется из подписывающего сертификата, MD5 `classes.dex`, ресурса `about_logo.png` и национальной части номера телефона. Это значение нельзя заменить UUID, случайной строкой или `WA_ATTESTATION_TOKEN`.
+
+Получите APK с официально установленного WhatsApp на Android-устройстве и его density split:
+
+```bash
+adb shell pm path com.whatsapp
+# Скопируйте пути base.apk и split_config.*dpi.apk из результата.
+adb pull /путь/к/base.apk base.apk
+adb pull /путь/к/split_config.xxhdpi.apk split_config.xxhdpi.apk
+npm install -g whalibmob
+wa apk-material base.apk split_config.xxhdpi.apk --out android-apk-material.json
+```
+
+Убедитесь, что вывод указывает на сертификат WhatsApp Inc. Содержимое созданного `android-apk-material.json` поместите целиком в закрытую переменную Render `WA_ANDROID_APK_MATERIAL_JSON` (JSON должен оставаться валидным; не коммитьте файл в репозиторий). Приложение само вычисляет per-number token для каждого запроса. После обновления WhatsApp APK материал нужно извлечь заново, поскольку MD5 `classes.dex` меняется между сборками.
+
+Материал содержит производный ключ и данные подписи APK — не публикуйте его, не присылайте в открытые логи и не храните в Git.
 
 ## Развёртывание на Render
 
