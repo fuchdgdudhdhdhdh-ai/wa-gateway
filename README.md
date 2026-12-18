@@ -38,7 +38,7 @@ Render uses render.yaml, a managed PostgreSQL database and /healthz health check
 
 - The vendor workflow fetches upstream whatsmeow at its current default branch. The vendored upstream module declares Go 1.26.0, so wa/go.mod and both Go workflows use Go 1.26.
 - regResponse.Routing is retained to decode routing_info from the registration response, but this vendored whatsmeow version has no Store.RoutingInfo field. Registration therefore does not persist routing_info into the device store.
-- The SQLStore driver name pgx and PostgreSQL connection-string compatibility must be confirmed by running the Go build and starting against a clean PostgreSQL database.
+- The vendored dbutil explicitly recognizes the `pgx` dialect and `pgx/v5/stdlib` registers its database/sql driver. The SQLStore initializes the required account-identity columns for newly registered primary devices; connecting and upgrading against a clean Render PostgreSQL database still requires a live deployment check.
 - The vendored pair-primary implementation retains the supplied protocol flow. Companion-key decryption now uses the companion-provided salt/IV and has a regression test with distinct primary/companion values; a complete live WhatsApp browser handshake remains unverified.
 - pendingLinkCur is package-global in the supplied implementation, so simultaneous browser-link requests across multiple logged-in users may conflict; it is retained as specified.
 - The pair-primary tests exercise the crypto primitive, synthetic IQ shape, invalid-ref path and code normalization; they do not simulate a full websocket exchange.
