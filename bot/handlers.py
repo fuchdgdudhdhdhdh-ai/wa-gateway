@@ -85,7 +85,7 @@ def _is_expired(pair: dict | None) -> bool:
 
 def _is_code_error(exc: WAClientError) -> bool:
     text = str(exc).lower()
-    return exc.status_code in (401, 403, 410, 422) or any(
+    return exc.status_code in (410, 422) or any(
         marker in text for marker in ("неверный код", "код истёк", "code_invalid", "code_expired", "too_recent", "incorrect code")
     )
 
