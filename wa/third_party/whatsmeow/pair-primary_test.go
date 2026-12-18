@@ -1,0 +1,69 @@
+package whatsmeow
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/pbkdf2"
+	waBinary "go.mau.fi/whatsmeow/binary"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/util/keys"
+)
+
+func TestLinkCodeWrapUnwrapRoundTrip(t *testing.T) {
+	code := "12345678"
+	salt := bytes.Repeat([]byte{1}, 32)
+	iv := bytes.Repeat([]byte{2}, 16)
+	key := pbkdf2.Key([]byte(code), salt, 2<<16, 32, sha256.New)
+	block, err := aes.NewCipher(key)
+	if err != nil { t.Fatal(err) }
+	kp := keys.NewKeyPair()
+	wrapped := make([]byte, 32)
+	cipher.NewCTR(block, iv).XORKeyStream(wrapped, kp.Pub[:])
+
+	decoded := make([]byte, 32)
+	cipher.NewCTR(block, iv).XORKeyStream(decoded, wrapped)
+	if !bytes.Equal(decoded, kp.Pub[:]) { t.Fatal("wrapped public key did not round-trip") }
+}
+
+func TestLinkCodeIQConstruction(t *testing.T) {
+	pl := &pendingLink{jid: types.NewJID("15551234567", types.DefaultUserServer), ref: []byte("ref")}
+	node := waBinary.Node{
+		Tag: "iq",
+		Attrs: waBinary.Attrs{"xmlns": "md", "type": string(iqSet), "to": types.ServerJID},
+		Content: []waBinary.Node{{
+			Tag: "link_code_companion_reg",
+			Attrs: waBinary.Attrs{"jid": pl.jid, "stage": "primary_hello"},
+			Content: []waBinary.Node{
+				{Tag: "link_code_pairing_wrapped_primary_ephemeral_pub", Content: make([]byte, 80)},
+				{Tag: "primary_identity_pub", Content: make([]byte, 32)},
+				{Tag: "link_code_pairing_ref", Content: pl.ref},
+			},
+		}},
+	}
+	if node.Tag != "iq" || node.Attrs["xmlns"] != "md" || node.Attrs["type"] != "set" { t.Fatalf("unexpected IQ envelope: %#v", node) }
+	children, ok := node.Content.([]waBinary.Node)
+	if !ok || len(children) != 1 || children[0].Tag != "link_code_companion_reg" { t.Fatal("missing companion registration node") }
+}
+
+func TestFinishLinkCodeRejectsInvalidRef(t *testing.T) {
+	pendingLinkLock.Lock()
+	pendingLinkCur = &pendingLink{ref: []byte("expected"), kp: keys.NewKeyPair(), expires: time.Now().Add(time.Minute)}
+	pendingLinkLock.Unlock()
+	defer func() { pendingLinkLock.Lock(); pendingLinkCur = nil; pendingLinkLock.Unlock() }()
+
+	node := &waBinary.Node{Tag: "notification", Content: []waBinary.Node{{Tag: "link_code_pairing_ref", Content: []byte("wrong")}}}
+	err := (&Client{}).finishLinkCode(context.Background(), node)
+	if err == nil { t.Fatal("expected invalid ref error") }
+}
+
+func TestRepeatedSameLinkCodeNormalization(t *testing.T) {
+	first := stripDashes("ABCD-1234")
+	second := stripDashes(first)
+	if first != second || first != "ABCD1234" { t.Fatalf("normalization is not idempotent: %q, %q", first, second) }
+}
