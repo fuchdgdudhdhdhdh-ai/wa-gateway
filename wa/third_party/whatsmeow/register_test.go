@@ -2,7 +2,9 @@ package whatsmeow
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -87,6 +89,9 @@ func TestBuildCodeRequestForm(t *testing.T) {
 	if got := form.Get("attestation"); got != "" {
 		t.Fatalf("attestation should be absent, got %q", got)
 	}
+	if _, ok := form["platform"]; ok {
+		t.Fatal("platform must be advertised in User-Agent, not as a form parameter")
+	}
 }
 
 func TestBuildCodeRequestFormIncludesAttestation(t *testing.T) {
@@ -96,5 +101,34 @@ func TestBuildCodeRequestFormIncludesAttestation(t *testing.T) {
 
 	if got := form.Get("attestation"); got != "test-attestation" {
 		t.Fatalf("attestation = %q, want configured token", got)
+	}
+}
+
+
+func TestRegistrationUserAgentHasNativeAndroidShape(t *testing.T) {
+	const want = "WhatsApp/2.26.29.73 Android/14 Device/Google-Pixel_7"
+	if got := registrationUserAgent(); got != want {
+		t.Fatalf("registrationUserAgent() = %q, want %q", got, want)
+	}
+	if strings.Count(registrationUserAgent(), " ") != 2 {
+		t.Fatal("registration User-Agent must preserve the two native separators")
+	}
+}
+
+func TestNewRegistrationRequestTokenIsUUIDv4(t *testing.T) {
+	token, err := newRegistrationRequestToken()
+	if err != nil {
+		t.Fatalf("newRegistrationRequestToken() error: %v", err)
+	}
+	if len(token) != 36 || token[8] != '-' || token[13] != '-' || token[18] != '-' || token[23] != '-' {
+		t.Fatalf("request token is not UUID-shaped: %q", token)
+	}
+	raw := strings.ReplaceAll(token, "-", "")
+	decoded, err := hex.DecodeString(raw)
+	if err != nil || len(decoded) != 16 {
+		t.Fatalf("request token is not a 16-byte UUID: %q", token)
+	}
+	if decoded[6]>>4 != 4 || decoded[8]>>6 != 2 {
+		t.Fatalf("request token is not RFC 4122 UUIDv4: %q", token)
 	}
 }
