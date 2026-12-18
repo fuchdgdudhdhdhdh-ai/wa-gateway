@@ -107,15 +107,7 @@ jobs:
             docker rm -f wa-gateway-smoke >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          docker run -d --name wa-gateway-smoke --network host \\
-            -e BOT_TOKEN="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi" \\
-            -e DATABASE_URL="$DATABASE_URL" \\
-            -e INTERNAL_SECRET="ci-internal-secret" \\
-            -e WEBHOOK_SECRET="ci-webhook-secret" \\
-            -e PORT="10000" \\
-            -e WA_SIDECAR_URL="http://127.0.0.1:8765" \\
-            -e WA_SIDECAR_PORT="8765" \\
-            wa-gateway:ci
+          docker run -d --name wa-gateway-smoke --network host -e BOT_TOKEN="123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi" -e DATABASE_URL="$DATABASE_URL" -e INTERNAL_SECRET="ci-internal-secret" -e WEBHOOK_SECRET="ci-webhook-secret" -e PORT="10000" -e WA_SIDECAR_URL="http://127.0.0.1:8765" -e WA_SIDECAR_PORT="8765" wa-gateway:ci
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:10000/healthz >/dev/null; then
               echo "FastAPI, Go sidecar and PostgreSQL are healthy"
