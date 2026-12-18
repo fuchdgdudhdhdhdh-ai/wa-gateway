@@ -9,6 +9,7 @@ def test_registration_code_error_classification():
     assert _is_code_error(WAClientError("code expired", status_code=410))
     assert _is_code_error(WAClientError("too_recent"))
     assert not _is_code_error(WAClientError("sidecar unavailable", status_code=502))
+    assert not _is_code_error(WAClientError("unauthorized", status_code=401))
 
 
 def test_pair_request_expiry_handles_missing_and_naive_datetimes():
