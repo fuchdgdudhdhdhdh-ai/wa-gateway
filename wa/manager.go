@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -30,6 +31,9 @@ type Manager struct {
 }
 
 func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Manager, error) {
+	if token := os.Getenv("WA_ATTESTATION_TOKEN"); token != "" {
+		whatsmeow.AttestationToken = token
+	}
 	container, err := sqlstore.New(ctx, "pgx", databaseURL, nil)
 	if err != nil { return nil, fmt.Errorf("open whatsmeow store: %w", err) }
 	m := &Manager{container:container, clients:map[int64]*whatsmeow.Client{}, devices:map[int64]*store.Device{}, callback:callback, secret:secret, http:&http.Client{Timeout:10*time.Second}, ctx:ctx}
