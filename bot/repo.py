@@ -53,15 +53,16 @@ class Repository:
     async def upsert_user(self, telegram_id: int, phone: str, device_id: str | None, push_name: str):
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """INSERT INTO users(telegram_id,phone,device_id,push_name) VALUES($1,$2,$3,$4)
+                """INSERT INTO users(telegram_id,phone,jid,device_id,push_name) VALUES($1,$2,$3,$3,$4)
                    ON CONFLICT(telegram_id) DO UPDATE SET phone=EXCLUDED.phone,
+                   jid=COALESCE(EXCLUDED.jid,users.jid),
                    device_id=COALESCE(EXCLUDED.device_id,users.device_id),push_name=EXCLUDED.push_name""",
                 telegram_id, phone, device_id, push_name,
             )
 
     async def set_device_id(self, telegram_id: int, device_id: str):
         async with self.pool.acquire() as conn:
-            await conn.execute("UPDATE users SET device_id=$2 WHERE telegram_id=$1", telegram_id, device_id)
+            await conn.execute("UPDATE users SET jid=$2,device_id=$2 WHERE telegram_id=$1", telegram_id, device_id)
 
     async def find_telegram_by_device(self, device_id: str) -> int | None:
         async with self.pool.acquire() as conn:
