@@ -158,7 +158,7 @@ func (cli *Client) Register(ctx context.Context, opts RegisterOptions, code stri
 
 	jid := types.NewJID(opts.Phone, types.DefaultUserServer)
 	cli.Store.ID = &jid
-	cli.Store.Platform = types.Platform("android")
+	cli.Store.Platform = "android"
 	cli.Store.PushName = opts.VName
 	return cli.Connect()
 }
