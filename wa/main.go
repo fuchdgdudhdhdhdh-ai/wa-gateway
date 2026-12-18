@@ -57,6 +57,7 @@ func(s *apiServer)routes()http.Handler{
 	mux.HandleFunc("POST /api/register",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Phone string `json:"phone"`;Code string `json:"code"`;Name string `json:"name"`}
 		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||!validASCIIDigits(in.Phone,8,15)||strings.HasPrefix(in.Phone,"0")||!validASCIIDigits(in.Code,6,6){writeJSON(w,400,map[string]string{"error":"invalid request"});return};if in.Name==""{in.Name="User"}
+		if len([]rune(in.Name)) < 2 || len([]rune(in.Name)) > 25 { writeJSON(w,400,map[string]string{"error":"invalid request"});return }
 		ctx,cancel:=context.WithTimeout(r.Context(),80*time.Second);defer cancel();deviceID,err:=s.manager.Register(ctx,in.TelegramID,in.Phone,in.Code,in.Name)
 		if err!=nil{writeJSON(w,400,map[string]string{"error":err.Error()});return};writeJSON(w,200,map[string]string{"status":"registered","device_id":deviceID})
 	}))
