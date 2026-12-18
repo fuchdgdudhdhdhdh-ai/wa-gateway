@@ -171,7 +171,7 @@ async def logout(message: Message, state: FSMContext):
 async def choose_method(query: CallbackQuery, state: FSMContext):
     user_id = query.from_user.id
     current_state = await state.get_state()
-    if current_state not in (Registration.method.state, Registration.code.state):
+    if current_state not in (Registration.method.state, Registration.code.state, Registration.name.state):
         await query.answer("Этот запрос уже обработан. Если нужно начать заново, отправь /start.", show_alert=True)
         return
     if not allowed_action(user_id):
@@ -274,7 +274,7 @@ async def receive_code(message: Message, state: FSMContext):
         return
     await state.update_data(code=code)
     await state.set_state(Registration.name)
-    await message.answer("Теперь введи имя профиля WhatsApp (2–25 символов).")
+    await message.answer("Теперь введи имя профиля WhatsApp (2–25 символов).", reply_markup=method_keyboard())
 
 
 @router.message(Registration.name)
@@ -282,7 +282,7 @@ async def receive_name(message: Message, state: FSMContext):
     user_id = message.from_user.id
     name = validate_name(message.text or "")
     if not name:
-        await message.answer("Имя должно содержать от 2 до 25 символов.")
+        await message.answer("Имя должно содержать от 2 до 25 символов и не может быть шестизначным кодом.", reply_markup=method_keyboard())
         return
     if not allowed_action(user_id):
         await message.answer("Лимит: 5 действий в минуту. Попробуй позже.")
