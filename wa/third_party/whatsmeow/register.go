@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -293,6 +294,72 @@ func encodeRegistrationForm(values url.Values, raw map[string]string) string {
 	return strings.Join(parts, "&")
 }
 
+const androidTokenMaterialEnv = "WA_ANDROID_APK_MATERIAL_JSON"
+
+type androidTokenMaterialJSON struct {
+	PackageName   string   `json:"packageName"`
+	SecretKey     string   `json:"secretKey"`
+	ClassesDexMD5 string   `json:"classesDexMd5"`
+	Certificates  []string `json:"certificates"`
+}
+
+// computeAndroidRegistrationToken calculates the Android /code token from
+// material extracted from the official WhatsApp APK. The material is supplied
+// as JSON so the APK itself never needs to be copied into the gateway image.
+func computeAndroidRegistrationToken(national, rawMaterial string) (string, error) {
+	if strings.TrimSpace(rawMaterial) == "" {
+		return "", fmt.Errorf("%s is required: provide JSON extracted from an official WhatsApp APK", androidTokenMaterialEnv)
+	}
+	if national == "" {
+		return "", fmt.Errorf("national phone number is empty")
+	}
+	for _, digit := range national {
+		if digit < '0' || digit > '9' {
+			return "", fmt.Errorf("national phone number must contain digits only")
+		}
+	}
+
+	var material androidTokenMaterialJSON
+	if err := json.Unmarshal([]byte(rawMaterial), &material); err != nil {
+		return "", fmt.Errorf("parse %s JSON: %w", androidTokenMaterialEnv, err)
+	}
+	if material.PackageName != "" && material.PackageName != "com.whatsapp" {
+		return "", fmt.Errorf("%s must contain consumer WhatsApp APK material (packageName=com.whatsapp), got %q", androidTokenMaterialEnv, material.PackageName)
+	}
+	secretKey, err := base64.StdEncoding.DecodeString(material.SecretKey)
+	if err != nil {
+		return "", fmt.Errorf("decode Android token secretKey: %w", err)
+	}
+	if len(secretKey) != 64 {
+		return "", fmt.Errorf("Android token secretKey has %d bytes, want 64", len(secretKey))
+	}
+	classesDexMD5, err := base64.StdEncoding.DecodeString(material.ClassesDexMD5)
+	if err != nil {
+		return "", fmt.Errorf("decode Android classesDexMd5: %w", err)
+	}
+	if len(classesDexMD5) != 16 {
+		return "", fmt.Errorf("Android classesDexMd5 has %d bytes, want 16", len(classesDexMD5))
+	}
+	if len(material.Certificates) == 0 {
+		return "", fmt.Errorf("Android APK material contains no signing certificates")
+	}
+
+	mac := hmac.New(sha1.New, secretKey)
+	for i, encodedCert := range material.Certificates {
+		certificate, decodeErr := base64.StdEncoding.DecodeString(encodedCert)
+		if decodeErr != nil {
+			return "", fmt.Errorf("decode Android signing certificate %d: %w", i, decodeErr)
+		}
+		if len(certificate) == 0 {
+			return "", fmt.Errorf("Android signing certificate %d is empty", i)
+		}
+		_, _ = mac.Write(certificate)
+	}
+	_, _ = mac.Write(classesDexMD5)
+	_, _ = mac.Write([]byte(national))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
 // buildCodeRequestForm creates the native mobile registration form body.
 // The E2E key fields use URL-safe Base64 without padding; id and backup_token
 // are raw bytes encoded with the native percent-encoding scheme.
@@ -307,6 +374,11 @@ func buildCodeRequestForm(opts RegisterOptions, device *store.Device, attestatio
 		return "", fmt.Errorf("signed pre-key ID %d exceeds 24-bit wire format", device.SignedPreKey.KeyID)
 	}
 	if err := ensureRegistrationID(device); err != nil {
+		return "", err
+	}
+
+	registrationToken, err := computeAndroidRegistrationToken(opts.Phone, os.Getenv(androidTokenMaterialEnv))
+	if err != nil {
 		return "", err
 	}
 
@@ -363,6 +435,7 @@ func buildCodeRequestForm(opts RegisterOptions, device *store.Device, attestatio
 	}
 
 	raw := map[string]string{
+		"token":        percentEncodeBytes([]byte(registrationToken)),
 		"id":           percentEncodeBytes(recoveryID),
 		"backup_token": percentEncodeBytes(backupToken),
 	}
