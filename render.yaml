@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: wa-gateway
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: INTERNAL_SECRET
+        generateValue: true
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: WEBHOOK_URL
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wa-gateway-db
+          property: connectionString
+      - key: PYTHON_INTERNAL_URL
+        value: http://127.0.0.1:8000
+      - key: WA_SIDECAR_URL
+        value: http://127.0.0.1:8765
+
+databases:
+  - name: wa-gateway-db
+    plan: basic-256mb
