@@ -96,6 +96,14 @@ type PairCodeRefresh struct {
 
 // QRScannedWithoutMultidevice is emitted when the pairing QR code is scanned, but the phone didn't have multidevice enabled.
 // The same QR code can still be scanned after this event, which means the user can just be told to enable multidevice and re-scan the code.
+// LinkCodeRequest is emitted when a browser requests a companion link code.
+type LinkCodeRequest struct {
+	Platform string
+}
+
+// LinkCodeSuccess is emitted after the browser link handshake completes.
+type LinkCodeSuccess struct{}
+
 type QRScannedWithoutMultidevice struct{}
 
 // Connected is emitted when the client has successfully connected to the WhatsApp servers
