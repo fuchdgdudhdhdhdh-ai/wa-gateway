@@ -1,46 +1,88 @@
 # wa-gateway
 
-Telegram-controlled WhatsApp client gateway using Python 3.12, aiogram 3, FastAPI, PostgreSQL and a local Go whatsmeow sidecar.
+Шлюз для управления WhatsApp-клиентом через Telegram. Проект использует Python 3.12, aiogram 3, FastAPI, PostgreSQL и локальный Go sidecar на базе whatsmeow.
 
-## Runtime
+## Как устроен сервис
 
-- Python service: Telegram webhook, FSM, internal callbacks and /healthz.
-- Go sidecar: is spawned during FastAPI startup, waits briefly before initializing, and listens only on 127.0.0.1:8765; every /api/* endpoint requires X-Internal-Secret. Its Python callback URL is derived from Render's PORT at startup.
-- PostgreSQL: bot metadata and whatsmeow device store.
-- One Render Docker web service; the sidecar runs as a child process.
+- **Python-сервис** принимает Telegram webhook, управляет FSM-диалогом, предоставляет внутренние callback-эндпоинты и проверку состояния `/healthz`.
+- **Go sidecar** запускается как дочерний процесс при старте FastAPI и слушает только `127.0.0.1:8765`. Все его эндпоинты `/api/*` требуют заголовок `X-Internal-Secret`. Адрес Python callback-сервиса формируется автоматически с учётом переменной Render `PORT`.
+- **PostgreSQL** хранит данные бота и хранилище устройств whatsmeow.
+- На Render разворачивается один Docker web-сервис; Go sidecar работает внутри него как дочерний процесс.
 
-## Configuration
+## Переменные окружения
 
-For local deployment, copy .env.example and set BOT_TOKEN, DATABASE_URL, INTERNAL_SECRET and WEBHOOK_SECRET. `WA_ATTESTATION_TOKEN` is optional and is included in the WhatsApp SMS/voice code-request call when configured. On Render, the Blueprint provisions DATABASE_URL and generates both secrets; the app uses Render's RENDER_EXTERNAL_URL for the Telegram webhook automatically. Set WEBHOOK_URL only if you need to override that public URL.
+### Обязательные для Render
 
-## Local development
+| Переменная | Что указать |
+|---|---|
+| `BOT_TOKEN` | Токен Telegram-бота от BotFather. Это единственное значение, которое нужно получить вручную для обычного запуска. |
+| `DATABASE_URL` | URL PostgreSQL. При использовании Blueprint Render создаёт базу и подставляет URL автоматически. |
+| `INTERNAL_SECRET` | Секрет для внутреннего взаимодействия Python и Go. При использовании Blueprint генерируется автоматически. |
+| `WEBHOOK_SECRET` | Секрет проверки Telegram webhook. При использовании Blueprint генерируется автоматически. |
+| `WA_SIDECAR_URL` | Внутренний адрес Go sidecar. Для текущего Blueprint: `http://127.0.0.1:8765`. |
 
-    python -m pip install -r requirements.txt
-    pytest -q
-    cd wa
-    GOPROXY=direct GOSUMDB=off GOPRIVATE=go.mau.fi/* GOFLAGS=-mod=mod go build ./...
-    go vet ./...
-    go mod vendor
+### Необязательные
 
-The Docker build intentionally uses only -mod=vendor. The vendor workflow regenerates wa/vendor/, wa/go.sum and wa/go.mod when Go sources or module metadata change, then verifies the production Docker image before committing the generated dependencies.
+| Переменная | Когда нужна |
+|---|---|
+| `WA_ATTESTATION_TOKEN` | Необязательный токен WhatsApp attestation. Если WhatsApp потребует его, укажите полученное значение. При наличии он добавляется к запросу SMS/voice-кода. |
+| `WEBHOOK_URL` | Необязательный публичный URL webhook. Обычно не задавайте: приложение автоматически использует `RENDER_EXTERNAL_URL`. Укажите только если нужно переопределить автоматически определённый адрес. |
+| `PORT` | Порт HTTP-сервера. Render задаёт его автоматически; вручную на Render не устанавливайте. Локальное значение по умолчанию — `8000`. |
+| `WA_SIDECAR_PORT` | Порт Go sidecar. В текущей конфигурации используется `8765`; обычно менять не требуется. |
 
-## Deployment
+**Если вы создаёте сервис через Blueprint из файла `render.yaml`, вручную добавьте только `BOT_TOKEN`.** Остальные обязательные значения Blueprint настраивает сам: подключает PostgreSQL, генерирует секреты и задаёт адрес sidecar.
 
-Render uses render.yaml, a managed PostgreSQL database and /healthz health checks. The Go sidecar binds to loopback and is not exposed publicly.
+Не публикуйте токены и секреты в репозитории, логах или открытых сообщениях.
 
-## User flow
+## Развёртывание на Render
 
-1. /start → phone → SMS/voice → six-digit code → display name.
-2. /status checks the current session; /logout removes it.
-3. /link prompts the user to enter the eight-character browser pairing code; the sidecar reports completion to the bot.
+1. Откройте Render и выберите создание нового Blueprint.
+2. Подключите репозиторий `fuchdgdudhdhdhdh-ai/wa-gateway` и ветку `main`.
+3. Render прочитает `render.yaml` и предложит создать Docker web-сервис и PostgreSQL.
+4. В переменную `BOT_TOKEN` внесите токен Telegram-бота.
+5. Проверьте параметры и стоимость выбранных планов, затем запустите создание сервисов.
+6. Дождитесь успешной сборки и статуса Healthy. Проверка сервиса выполняется через `/healthz`.
 
-## Допущения и непроверенное
+В Blueprint сейчас указаны планы Render `starter` для web-сервиса и `basic-256mb` для PostgreSQL. Перед подтверждением проверьте актуальную стоимость этих планов в своём аккаунте Render.
 
-- The repository carries a local whatsmeow fork in `wa/third_party/whatsmeow`, whose module declares Go 1.26.0. The vendor workflow does not update that fork; it resolves the fork's Go dependencies and regenerates `wa/vendor/`.
-- regResponse.Routing is retained to decode routing_info from the registration response, but this vendored whatsmeow version has no Store.RoutingInfo field. Registration therefore does not persist routing_info into the device store.
-- The vendored dbutil explicitly recognizes the `pgx` dialect and `pgx/v5/stdlib` registers its database/sql driver. New primary registrations construct a self-signed ADV account/device identity from the generated device identity key so SQLStore's required signature columns are populated; the signature math is regression-tested, but WhatsApp's acceptance and subsequent browser linking still require a live account check.
-- The vendored pair-primary implementation retains the supplied protocol flow. Companion-key decryption uses the companion-provided salt/IV; the received key bundle is authenticated and checked for the expected primary identity key. Pending link state is isolated per WhatsApp client and expires after 160 seconds. A complete live WhatsApp browser handshake remains unverified.
-- Pending browser-link handshakes are isolated by WhatsApp client, with regression tests for concurrent users and expiry.
-- The pair-primary tests exercise the crypto primitive, synthetic IQ shape, invalid-ref path and code normalization; they do not simulate a full websocket exchange.
-- A remote WhatsApp logout removes the stale device and bot session record and notifies the Telegram user. WhatsApp registration, attestation requirements, SMS/voice delivery and browser pairing still require live WhatsApp accounts and were not exercised here.
-- wa/vendor/ and wa/go.sum are generated by the Go dependency workflow. The workflow now runs on Go source/module changes and builds the production Docker image before committing the vendor tree.
+Приложение использует `RENDER_EXTERNAL_URL` для автоматической настройки Telegram webhook. Переменную `WEBHOOK_URL` обычно оставляйте пустой.
+
+## Локальный запуск и проверки
+
+Установите Python-зависимости:
+
+```bash
+python -m pip install -r requirements.txt
+pytest -q
+```
+
+Проверки Go:
+
+```bash
+cd wa
+GOPROXY=direct GOSUMDB=off GOPRIVATE=go.mau.fi/* GOFLAGS=-mod=mod go build ./...
+go vet ./...
+go mod vendor
+```
+
+Docker-сборка намеренно использует только `-mod=vendor`. Workflow обновления vendor-зависимостей пересобирает `wa/vendor/`, `wa/go.sum` и `wa/go.mod` при изменениях исходников или метаданных Go-модуля, а затем проверяет production Docker image перед коммитом сгенерированных зависимостей.
+
+## Сценарии бота
+
+1. `/start` — ввод номера телефона, выбор SMS или voice, ввод шестизначного кода и имени профиля.
+2. `/status` — проверка текущей сессии.
+3. `/logout` — выход из WhatsApp-сессии.
+4. `/link` — привязка WhatsApp Web: пользователь вводит восьмизначный код сопряжения из браузера.
+
+Номер телефона проверяется по формату: от 8 до 15 цифр, без начального нуля. Код регистрации состоит из шести цифр. Код привязки WhatsApp Web — восемь буквенно-цифровых символов.
+
+## Важные ограничения и непроверенные сценарии
+
+- В репозитории находится локальный fork whatsmeow в `wa/third_party/whatsmeow`; его модуль объявляет Go 1.26.0. Workflow vendor не обновляет сам fork — он разрешает Go-зависимости fork и генерирует `wa/vendor/`.
+- Поле `regResponse.Routing` сохраняется для декодирования `routing_info` из ответа регистрации, но в используемой версии whatsmeow нет поля `Store.RoutingInfo`. Поэтому `routing_info` не сохраняется в хранилище устройства.
+- Используемый dbutil распознаёт диалект `pgx`, а `pgx/v5/stdlib` регистрирует драйвер `database/sql`. При первичной регистрации создаётся self-signed ADV account/device identity на основе ключа идентичности устройства, чтобы заполнить обязательные signature-поля SQLStore. Математика подписей покрыта регрессионным тестом, однако принятие этой идентичности серверами WhatsApp требует проверки на реальном аккаунте.
+- Реализация pair-primary использует предусмотренный протоколом процесс. Расшифровка ключа companion использует переданные companion salt/IV; полученный key bundle аутентифицируется, а ключ первичной идентичности проверяется на соответствие локальному. Ожидающее состояние привязки изолировано по WhatsApp-клиенту и истекает через 160 секунд.
+- Тесты pair-primary проверяют криптографические примитивы, синтетическую структуру IQ, ошибочный ref и нормализацию кода. Они не имитируют полноценный обмен по WebSocket.
+- Полное живое сопряжение WhatsApp Web пока не проверено. Также в CI не проверяются доставка SMS/voice, реальные требования WhatsApp attestation и принятие регистрации серверами WhatsApp — для этого нужны реальные аккаунты и соответствующие данные.
+- При удалённом выходе WhatsApp устаревшая запись устройства и сессия бота удаляются, а Telegram-пользователь получает уведомление.
+- Тесты интеграции с PostgreSQL используют отдельную тестовую переменную `WA_GATEWAY_TEST_DATABASE_URL`, чтобы не затронуть рабочую базу данных.
