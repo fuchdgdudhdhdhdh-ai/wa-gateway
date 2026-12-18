@@ -7,6 +7,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
+import httpx
 
 from bot.config import config
 from bot.handlers import router, set_dependencies
@@ -89,6 +90,12 @@ async def healthz():
         return JSONResponse({"status": "unhealthy"}, status_code=503)
     if sidecar_process is None or sidecar_process.poll() is not None:
         return JSONResponse({"status": "sidecar_unavailable"}, status_code=503)
+    try:
+        async with httpx.AsyncClient(timeout=2) as client:
+            response = await client.get(config.wa_url.rstrip("/") + "/healthz")
+            response.raise_for_status()
+    except Exception:
+        return JSONResponse({"status": "sidecar_not_ready"}, status_code=503)
     return {"status": "ok"}
 
 
