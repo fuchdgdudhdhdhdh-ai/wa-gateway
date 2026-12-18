@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"go.mau.fi/whatsmeow"
 )
@@ -35,6 +36,20 @@ func validASCIIDigits(value string, min, max int) bool {
 
 func validPhoneNumber(value string) bool {
 	return validASCIIDigits(value, 8, 15) && !strings.HasPrefix(value, "0")
+}
+
+func validProfileName(value string) bool {
+	value = strings.TrimSpace(value)
+	runes := []rune(value)
+	if len(runes) < 2 || len(runes) > 25 {
+		return false
+	}
+	for _, char := range runes {
+		if unicode.IsControl(char) {
+			return false
+		}
+	}
+	return true
 }
 
 func validLinkCode(value string) bool {
@@ -82,6 +97,7 @@ func writeWAError(w http.ResponseWriter, err error) {
 			value := strings.SplitN(strings.SplitN(err.Error(), marker, 2)[1], ")", 2)[0]
 			if seconds, parseErr := strconv.Atoi(value); parseErr == nil && seconds > 0 {
 				body["retry_after"] = seconds
+				w.Header().Set("Retry-After", strconv.Itoa(seconds))
 			}
 		}
 	case errors.Is(err, whatsmeow.ErrAttestation):
@@ -116,7 +132,11 @@ func(s *apiServer)routes()http.Handler{
 	mux.HandleFunc("POST /api/register",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Phone string `json:"phone"`;Code string `json:"code"`;Name string `json:"name"`}
 		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||!validPhoneNumber(in.Phone)||!validASCIIDigits(in.Code,6,6){writeJSON(w,400,map[string]string{"error":"invalid request"});return};if in.Name==""{in.Name="User"}
-		if len([]rune(in.Name)) < 2 || len([]rune(in.Name)) > 25 { writeJSON(w,400,map[string]string{"error":"invalid request"});return }
+		in.Name = strings.TrimSpace(in.Name)
+		if !validProfileName(in.Name) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid profile name"})
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 80*time.Second)
 		defer cancel()
 		deviceID, err := s.manager.Register(ctx, in.TelegramID, in.Phone, in.Code, in.Name)
@@ -128,7 +148,15 @@ func(s *apiServer)routes()http.Handler{
 	}))
 	mux.HandleFunc("POST /api/set-name",s.authorize(func(w http.ResponseWriter,r *http.Request){
 		var in struct{TelegramID int64 `json:"telegram_id"`;Name string `json:"name"`}
-		if err:=decodeJSON(r,&in);err!=nil||in.TelegramID<=0||len([]rune(in.Name))<2||len([]rune(in.Name))>25{writeJSON(w,400,map[string]string{"error":"invalid request"});return}
+		if err := decodeJSON(r, &in); err != nil || in.TelegramID <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
+			return
+		}
+		in.Name = strings.TrimSpace(in.Name)
+		if !validProfileName(in.Name) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid profile name"})
+			return
+		}
 		ctx,cancel:=context.WithTimeout(r.Context(),15*time.Second);defer cancel();if err := s.manager.SetName(ctx, in.TelegramID, in.Name); err != nil {
 			writeWAError(w, err)
 			return
