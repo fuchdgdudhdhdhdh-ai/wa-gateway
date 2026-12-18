@@ -90,6 +90,11 @@ def _is_code_error(exc: WAClientError) -> bool:
     )
 
 
+def _is_phone_unavailable(exc: WAClientError) -> bool:
+    text = str(exc).lower()
+    return exc.status_code == 409 or "номер уже используется" in text or "phone occupied" in text
+
+
 def _is_missing_session(exc: WAClientError) -> bool:
     return exc.status_code == 404 or "not found" in str(exc).lower() or "не найден" in str(exc).lower()
 
@@ -322,6 +327,11 @@ async def receive_name(message: Message, state: FSMContext):
         await repo.upsert_user(user_id, phone, device_id, name)
         await repo.delete_pair_request(user_id)
     except WAClientError as exc:
+        if _is_phone_unavailable(exc):
+            await repo.delete_pair_request(user_id)
+            await state.clear()
+            await message.answer(f"{human_error(str(exc))} Попробуй другой номер через /start.")
+            return
         if _is_code_error(exc):
             await repo.delete_pair_request(user_id)
             await state.update_data(code=None)
