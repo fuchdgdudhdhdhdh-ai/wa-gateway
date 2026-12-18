@@ -96,6 +96,7 @@ async def logout(message: Message, state: FSMContext):
         await message.answer(f"Ошибка выхода: {exc}")
         return
     await repo.delete_user(message.from_user.id)
+    link_waiting.discard(message.from_user.id)
     await state.clear()
     await message.answer("Сессия удалена.")
 
