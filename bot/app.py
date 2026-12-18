@@ -80,8 +80,8 @@ async def healthz():
     if repository is None:
         return JSONResponse({"status": "starting"}, status_code=503)
     try:
-        async with repository.pool.acquire() as conn:
-            await conn.fetchval("SELECT 1")
+        async with repository.pool.acquire(timeout=1.5) as conn:
+            await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=1.5)
     except Exception:
         return JSONResponse({"status": "unhealthy"}, status_code=503)
     if sidecar_process is None or sidecar_process.poll() is not None:
