@@ -445,6 +445,7 @@ func (m *Manager) Status(id int64) map[string]any {
 	defer lock.Unlock()
 	m.mu.RLock()
 	client, device := m.clients[id], m.devices[id]
+	registered := m.registered[id]
 	m.mu.RUnlock()
 	if client == nil {
 		return map[string]any{"telegram_id": id, "status": "not_found"}
@@ -457,7 +458,7 @@ func (m *Manager) Status(id int64) map[string]any {
 		}
 	}
 	out := map[string]any{"telegram_id": id, "status": status}
-	if m.registered[id] && device != nil && device.ID != nil {
+	if registered && device != nil && device.ID != nil {
 		out["device_id"] = device.ID.String()
 	}
 	return out
