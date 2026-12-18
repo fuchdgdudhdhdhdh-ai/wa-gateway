@@ -166,7 +166,7 @@ async def logout(message: Message, state: FSMContext):
 async def choose_method(query: CallbackQuery, state: FSMContext):
     user_id = query.from_user.id
     current_state = await state.get_state()
-    if current_state != Registration.method.state:
+    if current_state not in (Registration.method.state, Registration.code.state):
         await query.answer("Этот запрос уже обработан. Если нужно начать заново, отправь /start.", show_alert=True)
         return
     if not allowed_action(user_id):
@@ -213,7 +213,9 @@ async def choose_method(query: CallbackQuery, state: FSMContext):
     await state.set_state(Registration.code)
     if query.message:
         await query.message.answer(
-            f"Запрос отправлен ({'SMS' if method == 'sms' else 'звонок'}). Введи 6-значный код из WhatsApp."
+            f"Запрос отправлен ({'SMS' if method == 'sms' else 'звонок'}). "
+            "Введи 6-значный код из WhatsApp. Если код не придёт, выбери другой способ ниже.",
+            reply_markup=method_keyboard(),
         )
 
 
@@ -350,7 +352,7 @@ async def receive_name(message: Message, state: FSMContext):
 
 
 @router.message()
-async def receive_other_text(message: Message):
+async def receive_other_text(message: Message, state: FSMContext):
     user_id = message.from_user.id
     if user_id in link_waiting:
         code = validate_link_code(message.text or "")
