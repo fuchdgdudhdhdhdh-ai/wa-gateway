@@ -10,10 +10,11 @@ def test_internal_routes_are_registered():
 
 def test_internal_auth_rejects_missing_or_wrong_secret(monkeypatch):
     import pytest
+    from dataclasses import replace
     from fastapi import HTTPException
     from bot import app as app_module
 
-    monkeypatch.setattr(app_module.config, "internal_secret", "expected-secret")
+    monkeypatch.setattr(app_module, "config", replace(app_module.config, internal_secret="expected-secret"))
     with pytest.raises(HTTPException) as missing:
         app_module.internal_auth(None)
     assert missing.value.status_code == 401
