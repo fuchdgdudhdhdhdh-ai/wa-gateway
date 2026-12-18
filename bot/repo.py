@@ -67,7 +67,7 @@ class Repository:
 
     async def get_user_by_device(self, device_id: str) -> dict[str, Any] | None:
         async with self.pool.acquire() as conn:
-            row = await conn.fetchrow("SELECT * FROM users WHERE device_id=$1 OR jid=$1 ORDER BY (device_id=$1) DESC LIMIT 1", device_id)
+            row = await conn.fetchrow("SELECT * FROM users WHERE device_id=$1 OR jid=$1 ORDER BY CASE WHEN device_id=$1 THEN 1 ELSE 0 END DESC LIMIT 1", device_id)
             return dict(row) if row else None
 
     async def find_telegram_by_device(self, device_id: str) -> int | None:
