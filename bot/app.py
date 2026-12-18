@@ -1,0 +1,108 @@
+import os
+import subprocess
+from contextlib import asynccontextmanager
+
+from aiogram import Bot, Dispatcher
+from aiogram.fsm.storage.memory import MemoryStorage
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from bot.config import config
+from bot.handlers import router, set_dependencies
+from bot.repo import Repository
+
+repository = None
+telegram_bot = None
+dispatcher = Dispatcher(storage=MemoryStorage())
+sidecar_process = None
+
+def internal_auth(value: str | None):
+    if not config.internal_secret or value != config.internal_secret:
+        raise HTTPException(status_code=401, detail="unauthorized")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global repository, telegram_bot, sidecar_process
+    if not config.bot_token:
+        raise RuntimeError("BOT_TOKEN is required")
+    repository = await Repository.connect(config.database_url)
+    telegram_bot = Bot(config.bot_token)
+    dispatcher.include_router(router)
+    set_dependencies(repository)
+    sidecar_path = os.getenv("WA_SIDECAR_BINARY", "./wa-sidecar")
+    if os.path.isfile(sidecar_path):
+        sidecar_process = subprocess.Popen([sidecar_path], env=os.environ.copy())
+    if config.webhook_url:
+        await telegram_bot.set_webhook(
+            config.webhook_url.rstrip("/") + "/telegram/webhook",
+            secret_token=config.webhook_secret or None,
+        )
+    yield
+    if sidecar_process and sidecar_process.poll() is None:
+        sidecar_process.terminate()
+        try:
+            sidecar_process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            sidecar_process.kill()
+    if telegram_bot:
+        await telegram_bot.session.close()
+    if repository:
+        await repository.close()
+
+app = FastAPI(title="wa-gateway", lifespan=lifespan)
+
+@app.get("/healthz")
+async def healthz():
+    if repository is None:
+        return JSONResponse({"status": "starting"}, status_code=503)
+    try:
+        async with repository.pool.acquire() as conn:
+            await conn.fetchval("SELECT 1")
+    except Exception:
+        return JSONResponse({"status": "unhealthy"}, status_code=503)
+    return {"status": "ok"}
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request, x_telegram_bot_api_secret_token: str | None = Header(default=None)):
+    if config.webhook_secret and x_telegram_bot_api_secret_token != config.webhook_secret:
+        raise HTTPException(status_code=401, detail="invalid webhook secret")
+    await dispatcher.feed_raw_update(telegram_bot, await request.json())
+    return {"ok": True}
+
+@app.post("/internal/link-request")
+async def internal_link_request(request: Request, x_internal_secret: str | None = Header(default=None)):
+    internal_auth(x_internal_secret)
+    payload = await request.json()
+    telegram_id = int(payload["telegram_id"])
+    if telegram_id <= 0 or not await repository.get_user(telegram_id):
+        raise HTTPException(status_code=404, detail="user session not found")
+    platform = payload.get("platform") or "браузер"
+    await telegram_bot.send_message(telegram_id, f"Запрос на привязку от {platform}. Отправь 8-символьный код из WhatsApp Web.")
+    from bot.handlers import link_waiting
+    link_waiting.add(telegram_id)
+    return {"ok": True}
+
+@app.post("/internal/link-success")
+async def internal_link_success(request: Request, x_internal_secret: str | None = Header(default=None)):
+    internal_auth(x_internal_secret)
+    payload = await request.json()
+    telegram_id = int(payload["telegram_id"])
+    from bot.handlers import link_waiting
+    link_waiting.discard(telegram_id)
+    await telegram_bot.send_message(telegram_id, "Готово. Браузер привязан.")
+    return {"ok": True}
+
+@app.post("/internal/status")
+async def internal_status(request: Request, x_internal_secret: str | None = Header(default=None)):
+    internal_auth(x_internal_secret)
+    payload = await request.json()
+    if payload.get("event") == "restore":
+        telegram_id = await repository.find_telegram_by_device(payload["device_id"])
+        return {"telegram_id": telegram_id or 0}
+    telegram_id = int(payload.get("telegram_id") or 0)
+    device_id = payload.get("device_id")
+    if payload.get("event") == "registered":
+        await repository.upsert_user(telegram_id, payload.get("phone", ""), device_id, payload.get("push_name", "User"))
+    elif telegram_id and device_id:
+        await repository.set_device_id(telegram_id, device_id)
+    return {"ok": True}
