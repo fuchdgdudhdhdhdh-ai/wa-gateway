@@ -13,6 +13,9 @@ func TestSplitPhoneCountryCallingCodes(t *testing.T) {
 		{name: "United Kingdom", raw: "447700900123", cc: "44", phone: "7700900123"},
 		{name: "Switzerland", raw: "41791234567", cc: "41", phone: "791234567"},
 		{name: "Ghana", raw: "+233201234567", cc: "233", phone: "201234567"},
+		{name: "Bangladesh", raw: "8801712345678", cc: "880", phone: "1712345678"},
+		{name: "Taiwan", raw: "886912345678", cc: "886", phone: "912345678"},
+		{name: "Short valid three-digit code", raw: "35812345", cc: "358", phone: "12345"},
 		{name: "South Sudan", raw: "211912345678", cc: "211", phone: "912345678"},
 		{name: "United Arab Emirates", raw: "971501234567", cc: "971", phone: "501234567"},
 	}
@@ -27,6 +30,12 @@ func TestSplitPhoneCountryCallingCodes(t *testing.T) {
 				t.Fatalf("SplitPhone(%q) = (%q, %q), want (%q, %q)", tt.raw, cc, phone, tt.cc, tt.phone)
 			}
 		})
+	}
+}
+
+func TestSplitPhoneRejectsUnknownCallingCode(t *testing.T) {
+	if _, _, err := SplitPhone("999123456"); err == nil {
+		t.Fatal("SplitPhone should reject an unknown calling code")
 	}
 }
 
