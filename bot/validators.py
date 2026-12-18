@@ -23,7 +23,7 @@ def validate_name(value: str) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()
-    if not 2 <= len(value) <= 25:
+    if not 2 <= len(value) <= 25 or re.fullmatch(r"[0-9]{6}", value):
         return None
     if any(unicodedata.category(char) == "Cc" for char in value):
         return None
