@@ -130,6 +130,7 @@ async def start(message: Message, state: FSMContext):
         await message.answer("Нашёл и восстановил существующую WhatsApp-сессию. Команды: /status, /link, /logout")
         return
 
+    await repo.delete_pair_request(user_id)
     await state.clear()
     await state.set_state(Registration.phone)
     await message.answer("Отправь номер WhatsApp в международном формате, только цифры (8–15).")
