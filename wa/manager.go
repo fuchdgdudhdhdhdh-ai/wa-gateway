@@ -156,12 +156,14 @@ func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.C
 			if err := m.deleteDeviceOwner(m.ctx, telegramID); err != nil {
 				log.Printf("delete durable WhatsApp owner for Telegram user %d: %v", telegramID, err)
 			}
+			// Protect Device.ID and the manager maps together: Status reads the
+			// durable device identifier while holding this same mutex.
+			m.mu.Lock()
 			if device != nil {
 				if err := device.Delete(m.ctx); err != nil {
-					m.callbackJSON(m.ctx, "/internal/status", map[string]any{"telegram_id": telegramID, "status": "logged_out", "error": err.Error()}, nil)
+					log.Printf("delete logged-out WhatsApp device for Telegram user %d: %v", telegramID, err)
 				}
 			}
-			m.mu.Lock()
 			delete(m.clients, telegramID)
 			delete(m.devices, telegramID)
 			delete(m.registered, telegramID)
@@ -446,6 +448,10 @@ func (m *Manager) Status(id int64) map[string]any {
 	m.mu.RLock()
 	client, device := m.clients[id], m.devices[id]
 	registered := m.registered[id]
+	deviceID := ""
+	if registered && device != nil && device.ID != nil {
+		deviceID = device.ID.String()
+	}
 	m.mu.RUnlock()
 	if client == nil {
 		return map[string]any{"telegram_id": id, "status": "not_found"}
@@ -458,8 +464,8 @@ func (m *Manager) Status(id int64) map[string]any {
 		}
 	}
 	out := map[string]any{"telegram_id": id, "status": status}
-	if registered && device != nil && device.ID != nil {
-		out["device_id"] = device.ID.String()
+	if deviceID != "" {
+		out["device_id"] = deviceID
 	}
 	return out
 }
