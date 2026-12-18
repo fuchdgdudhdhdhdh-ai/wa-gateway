@@ -12,7 +12,7 @@ jobs:
   go:
     runs-on: ubuntu-latest
     env:
-      DATABASE_URL: postgresql://test:test@localhost:5432/wa_gateway
+      WA_GATEWAY_TEST_DATABASE_URL: postgresql://test:test@localhost:5432/wa_gateway
     services:
       postgres:
         image: postgres:16
