@@ -57,6 +57,7 @@ func main(){
 	dbURL,secret:=os.Getenv("DATABASE_URL"),os.Getenv("INTERNAL_SECRET");callback:=os.Getenv("PYTHON_INTERNAL_URL");if callback==""{callback="http://127.0.0.1:8000"}
 	if dbURL==""||secret==""{log.Fatal("DATABASE_URL and INTERNAL_SECRET are required")}
 	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
+	time.Sleep(2*time.Second)
 	manager,err:=NewManager(ctx,dbURL,callback,secret);if err!=nil{log.Fatalf("initialize sidecar: %v",err)};defer func(){if err:=manager.Close();err!=nil{log.Printf("close manager: %v",err)}}()
 	port:=os.Getenv("WA_SIDECAR_PORT");if port==""{port="8765"};server:=&http.Server{Addr:net.JoinHostPort("127.0.0.1",port),Handler:(&apiServer{manager:manager,secret:secret}).routes(),ReadHeaderTimeout:5*time.Second}
 	go func(){<-ctx.Done();shutdownCtx,cancel:=context.WithTimeout(context.Background(),10*time.Second);defer cancel();_ = server.Shutdown(shutdownCtx)}()
