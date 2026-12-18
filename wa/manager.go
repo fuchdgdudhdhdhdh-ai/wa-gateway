@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -20,8 +21,16 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type deviceOwner struct {
+	TelegramID int64
+	DeviceID   string
+	Phone      string
+	PushName   string
+}
+
 type Manager struct {
 	container *sqlstore.Container
+	ownerDB   *sql.DB
 	mu sync.RWMutex
 	clients map[int64]*whatsmeow.Client
 	devices map[int64]*store.Device
@@ -37,25 +46,94 @@ func NewManager(ctx context.Context, databaseURL, callback, secret string) (*Man
 	if token := os.Getenv("WA_ATTESTATION_TOKEN"); token != "" {
 		whatsmeow.AttestationToken = token
 	}
+	ownerDB, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("open device owner database: %w", err)
+	}
+	if err = ownerDB.PingContext(ctx); err != nil {
+		_ = ownerDB.Close()
+		return nil, fmt.Errorf("connect device owner database: %w", err)
+	}
+	_, err = ownerDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS wa_gateway_device_owners (
+		telegram_id BIGINT PRIMARY KEY,
+		device_id TEXT NOT NULL UNIQUE,
+		phone TEXT NOT NULL,
+		push_name TEXT NOT NULL DEFAULT 'User',
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`)
+	if err != nil {
+		_ = ownerDB.Close()
+		return nil, fmt.Errorf("initialize device owner mapping: %w", err)
+	}
+
 	container, err := sqlstore.New(ctx, "pgx", databaseURL, nil)
-	if err != nil { return nil, fmt.Errorf("open whatsmeow store: %w", err) }
-	m := &Manager{container:container, clients:map[int64]*whatsmeow.Client{}, devices:map[int64]*store.Device{}, userLocks:map[int64]*sync.Mutex{}, callback:callback, secret:secret, http:&http.Client{Timeout:10*time.Second}, ctx:ctx}
+	if err != nil {
+		_ = ownerDB.Close()
+		return nil, fmt.Errorf("open whatsmeow store: %w", err)
+	}
+	m := &Manager{
+		container: container, ownerDB: ownerDB,
+		clients: map[int64]*whatsmeow.Client{}, devices: map[int64]*store.Device{},
+		userLocks: map[int64]*sync.Mutex{}, callback: callback, secret: secret,
+		http: &http.Client{Timeout: 10 * time.Second}, ctx: ctx,
+	}
 	devices, err := container.GetAllDevices(ctx)
-	if err != nil { _ = container.Close(); return nil, fmt.Errorf("load saved devices: %w", err) }
+	if err != nil {
+		_ = container.Close()
+		_ = ownerDB.Close()
+		return nil, fmt.Errorf("load saved devices: %w", err)
+	}
 	for _, device := range devices {
 		if device == nil || device.ID == nil {
 			log.Printf("skip WhatsApp device without a JID during restore")
 			continue
 		}
-		var restored struct { TelegramID int64 `json:"telegram_id"` }
-		if err := m.callbackJSONRetry(ctx, "/internal/status", map[string]any{"event":"restore", "device_id": device.ID.String()}, &restored); err != nil || restored.TelegramID == 0 {
+		deviceID := device.ID.String()
+		var restored struct {
+			TelegramID int64 `json:"telegram_id"`
+		}
+		restoreErr := m.callbackJSONRetry(ctx, "/internal/status", map[string]any{
+			"event": "restore", "device_id": deviceID,
+		}, &restored)
+		if restoreErr != nil {
+			log.Printf("restore Telegram owner for WhatsApp device %s: %v", deviceID, restoreErr)
+		}
+		if restored.TelegramID == 0 {
+			owner, ownerErr := m.deviceOwnerByID(ctx, deviceID)
+			if ownerErr != nil {
+				log.Printf("load durable owner for WhatsApp device %s: %v", deviceID, ownerErr)
+				continue
+			}
+			if owner == nil {
+				continue
+			}
+			restored.TelegramID = owner.TelegramID
+			syncCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			syncErr := m.callbackJSONRetry(syncCtx, "/internal/status", map[string]any{
+				"event": "registered", "telegram_id": owner.TelegramID,
+				"status": "registered", "device_id": owner.DeviceID,
+				"phone": owner.Phone, "push_name": owner.PushName,
+			}, nil)
+			cancel()
+			if syncErr != nil {
+				log.Printf("repair Python account row for Telegram user %d: %v", owner.TelegramID, syncErr)
+			}
+		}
+		if restored.TelegramID <= 0 {
 			continue
 		}
 		client := m.newClient(device, restored.TelegramID)
-		m.mu.Lock(); m.clients[restored.TelegramID]=client; m.devices[restored.TelegramID]=device; m.mu.Unlock()
-		if err := client.Connect(); err != nil { _ = m.callbackJSON(ctx,"/internal/status",map[string]any{"telegram_id":restored.TelegramID,"status":"disconnected","error":err.Error()},nil) }
+		m.mu.Lock()
+		m.clients[restored.TelegramID] = client
+		m.devices[restored.TelegramID] = device
+		m.mu.Unlock()
+		if connectErr := client.Connect(); connectErr != nil {
+			_ = m.callbackJSON(ctx, "/internal/status", map[string]any{
+				"telegram_id": restored.TelegramID, "status": "disconnected", "error": connectErr.Error(),
+			}, nil)
+		}
 	}
-	return m,nil
+	return m, nil
 }
 
 func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.Client {
@@ -72,6 +150,9 @@ func (m *Manager) newClient(device *store.Device, telegramID int64) *whatsmeow.C
 			_ = m.callbackJSON(m.ctx,"/internal/status",map[string]any{"telegram_id":telegramID,"status":"connected","device_id":deviceID},nil)
 		case *events.LoggedOut:
 			client.ClearPendingLink()
+			if err := m.deleteDeviceOwner(m.ctx, telegramID); err != nil {
+				log.Printf("delete durable WhatsApp owner for Telegram user %d: %v", telegramID, err)
+			}
 			if device != nil {
 				if err := device.Delete(m.ctx); err != nil {
 					m.callbackJSON(m.ctx, "/internal/status", map[string]any{"telegram_id": telegramID, "status": "logged_out", "error": err.Error()}, nil)
@@ -110,6 +191,47 @@ func (m *Manager) callbackJSON(ctx context.Context,path string,payload any,out a
 	if resp.StatusCode<200 || resp.StatusCode>=300{return fmt.Errorf("python callback %s returned HTTP %d",path,resp.StatusCode)}
 	if out!=nil{return json.NewDecoder(resp.Body).Decode(out)}
 	return nil
+}
+
+func (m *Manager) saveDeviceOwner(ctx context.Context, telegramID int64, deviceID, phone, pushName string) error {
+	_, err := m.ownerDB.ExecContext(ctx, `
+		INSERT INTO wa_gateway_device_owners (telegram_id, device_id, phone, push_name, updated_at)
+		VALUES ($1, $2, $3, $4, now())
+		ON CONFLICT (telegram_id) DO UPDATE SET
+			device_id = EXCLUDED.device_id,
+			phone = EXCLUDED.phone,
+			push_name = EXCLUDED.push_name,
+			updated_at = now()
+	`, telegramID, deviceID, phone, pushName)
+	return err
+}
+
+func (m *Manager) deviceOwnerByID(ctx context.Context, deviceID string) (*deviceOwner, error) {
+	var owner deviceOwner
+	err := m.ownerDB.QueryRowContext(ctx, `
+		SELECT telegram_id, device_id, phone, push_name
+		FROM wa_gateway_device_owners WHERE device_id = $1
+	`, deviceID).Scan(&owner.TelegramID, &owner.DeviceID, &owner.Phone, &owner.PushName)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &owner, nil
+}
+
+func (m *Manager) deleteDeviceOwner(ctx context.Context, telegramID int64) error {
+	_, err := m.ownerDB.ExecContext(ctx,
+		"DELETE FROM wa_gateway_device_owners WHERE telegram_id = $1", telegramID)
+	return err
+}
+
+func (m *Manager) updateDeviceOwnerName(ctx context.Context, telegramID int64, name string) error {
+	_, err := m.ownerDB.ExecContext(ctx,
+		"UPDATE wa_gateway_device_owners SET push_name = $2, updated_at = now() WHERE telegram_id = $1",
+		telegramID, name)
+	return err
 }
 
 func (m *Manager) userLock(id int64) *sync.Mutex {
@@ -221,12 +343,6 @@ func (m *Manager) Register(ctx context.Context, id int64, rawPhone, code, name s
 	}
 
 	device.PushName = name
-	if err = ensurePrimaryAccountIdentity(device); err != nil {
-		return "", err
-	}
-	if err = device.Save(ctx); err != nil {
-		return "", fmt.Errorf("WhatsApp registration succeeded but device persistence failed: %w", err)
-	}
 	deviceID := ""
 	if device.ID != nil {
 		deviceID = device.ID.String()
@@ -234,7 +350,15 @@ func (m *Manager) Register(ctx context.Context, id int64, rawPhone, code, name s
 	if deviceID == "" {
 		return "", fmt.Errorf("WhatsApp registered without a device identifier")
 	}
-
+	if err = m.saveDeviceOwner(ctx, id, deviceID, rawPhone, name); err != nil {
+		return "", fmt.Errorf("persist Telegram-to-WhatsApp ownership: %w", err)
+	}
+	if err = ensurePrimaryAccountIdentity(device); err != nil {
+		return "", err
+	}
+	if err = device.Save(ctx); err != nil {
+		return "", fmt.Errorf("WhatsApp registration succeeded but device persistence failed: %w", err)
+	}
 	callbackCtx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
 	defer cancel()
 	callbackErr := m.callbackJSONRetry(callbackCtx, "/internal/status", map[string]any{
@@ -258,6 +382,9 @@ func (m *Manager) SetName(ctx context.Context, id int64, name string) error {
 	device.PushName = name
 	if err = device.Save(ctx); err != nil {
 		return err
+	}
+	if err = m.updateDeviceOwnerName(ctx, id, name); err != nil {
+		return fmt.Errorf("update durable device owner: %w", err)
 	}
 	return m.callbackJSONRetry(ctx, "/internal/status", map[string]any{
 		"telegram_id": id, "status": "connected", "push_name": name,
@@ -294,6 +421,9 @@ func (m *Manager) Logout(ctx context.Context, id int64) error {
 				return fmt.Errorf("delete WhatsApp device: %w", err)
 			}
 		}
+	}
+	if err = m.deleteDeviceOwner(ctx, id); err != nil {
+		return fmt.Errorf("delete durable device owner: %w", err)
 	}
 	m.mu.Lock()
 	delete(m.clients, id)
@@ -335,8 +465,14 @@ func (m *Manager) Close() error {
 	for _, client := range clients {
 		client.Disconnect()
 	}
+	var closeErr error
 	if m.container != nil {
-		return m.container.Close()
+		closeErr = m.container.Close()
 	}
-	return nil
+	if m.ownerDB != nil {
+		if err := m.ownerDB.Close(); closeErr == nil {
+			closeErr = err
+		}
+	}
+	return closeErr
 }
